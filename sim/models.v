@@ -1,7 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-// CHỈ DÙNG MÔ PHỎNG. Bỏ file này khi biên dịch với hai module thật của TV3, TV4.
-// Lịch sử chỉ đổi khi nhánh tới EX, nên lệnh sai đường chưa từng được ghi.
+
 module ghr_gshare(input wire clk, rst_n, input wire [31:0] if_pc,
     output wire [5:0] lookup_index, input wire update_en, actual_taken);
     reg [5:0] history;

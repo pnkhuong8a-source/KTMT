@@ -1,7 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-// TV2 | Mặc định giữ nguyên 13 cổng mà mips_pipeline_bp.v đang dùng.
-// Định nghĩa BP_STALL khi cả CPU và bp_top đã nối thêm stall_if (xem README).
+
 module bp_top (
     input  wire        clk,
     input  wire        rst_n,           // Reset bất đồng bộ, tích cực thấp

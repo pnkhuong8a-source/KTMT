@@ -1,7 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-// TV2 | Mạch tổ hợp tại EX. Tất cả dữ liệu phải thuộc CÙNG một lệnh.
-// Không dùng dự đoán hiện tại ở IF vì IF đang đọc một lệnh khác.
+
 module bp_controller (
     input  wire        ex_is_branch,     // Nhánh hợp lệ, đã loại reset và bubble
     input  wire [31:0] ex_pc,            // Địa chỉ của lệnh beq/bne

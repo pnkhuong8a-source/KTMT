@@ -1,7 +1,6 @@
 `timescale 1ns/1ps
 `default_nettype none
-// TV2 | Testbench tự chấm. Đổi đầu vào ở cạnh xuống, để mạch ghi ở cạnh lên.
-// Chạy với sim/models.v hoặc hai module thật có giao diện tương thích.
+
 module tb_bp_top;
     reg clk = 0, rst_n = 0;
     reg [31:0] if_pc = 0, ex_pc = 0, ex_actual_target = 0, ex_pred_target = 0;
