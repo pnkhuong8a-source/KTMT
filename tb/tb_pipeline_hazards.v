@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 `default_nettype none
 
-module pipeline_hazards_case #(parameter ENABLE_BP = 1) (
+module pipeline_hazards_case #(parameter ENABLE_BP = 1, parameter GHR_SPEC = 0) (
     input wire clk, rst_n,
     output reg done
 );
@@ -9,7 +9,8 @@ module pipeline_hazards_case #(parameter ENABLE_BP = 1) (
     wire [31:0] s0, cycles, branches, flushes;
     integer stalls = 0, errors = 0;
 
-    mips_pipeline_bp #(.ENABLE_BP(ENABLE_BP), .IMEM_FILE("tb/data/pipeline_hazards.hex")) dut (
+        mips_pipeline_bp #(.ENABLE_BP(ENABLE_BP), .IMEM_FILE("tb/data/pipeline_hazards.hex"),
+                       .GHR_SPEC(GHR_SPEC)) dut (
         .clk(clk), .rst_n(rst_n), .halt(halt), .reg_s0_out(s0),
         .total_cycles(cycles), .total_branches(branches), .total_flushes(flushes),
         .correct_preds()
@@ -57,8 +58,13 @@ module tb_pipeline_hazards;
     wire done_base, done_bp;
     always #5 clk = ~clk;
 
-    pipeline_hazards_case #(.ENABLE_BP(0)) base (.clk(clk), .rst_n(rst_n), .done(done_base));
-    pipeline_hazards_case #(.ENABLE_BP(1)) bp (.clk(clk), .rst_n(rst_n), .done(done_bp));
+    `ifdef GHR_SPEC
+    localparam SPEC = 1;
+`else
+    localparam SPEC = 0;
+`endif
+    pipeline_hazards_case #(.ENABLE_BP(0), .GHR_SPEC(SPEC)) base (.clk(clk), .rst_n(rst_n), .done(done_base));
+    pipeline_hazards_case #(.ENABLE_BP(1), .GHR_SPEC(SPEC)) bp (.clk(clk), .rst_n(rst_n), .done(done_bp));
 
     initial begin
         @(negedge clk); rst_n = 1;

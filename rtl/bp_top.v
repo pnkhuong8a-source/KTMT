@@ -1,15 +1,16 @@
 `timescale 1ns/1ps
 `default_nettype none
 
-module bp_top (
+module bp_top #(
+    parameter GHR_SPEC   = 0,           // 1: GHR suy đoán + rollback
+    parameter USE_GSHARE = 1            // 0: bimodal, để so sánh với Gshare
+)(
     input  wire        clk,
     input  wire        rst_n,           // Reset bất đồng bộ, tích cực thấp
     input  wire [31:0] if_pc,           // PC đang được đọc tại IF
     input  wire        stall_if,        // Load-use stall: giữ IF/ID, chèn bubble vào EX
-`ifdef GHR_SPEC
-    input  wire        if_branch_accepted, // IF chuyển beq/bne vào ID tại cạnh này
+    input  wire        if_branch_accepted, // IF chuyển beq/bne vào ID (chỉ dùng khi GHR_SPEC=1)
     input  wire        if_pred_taken,      // Hướng CPU thực sự chọn (kể cả ENABLE_BP=0)
-`endif
     output wire        pred_taken,      // Chỉ nhảy khi có cả hướng và đích
     output wire [31:0] pred_target_pc,  // Chỉ có ý nghĩa khi pred_taken = 1
     input  wire        ex_is_branch,    // EX đang giải quyết beq/bne
@@ -21,18 +22,16 @@ module bp_top (
     output wire        mispredict_flush,
     output wire [31:0] recover_pc
 );
-    wire resolve = rst_n && ex_is_branch;
+    wire resolve = ex_is_branch;      // ex_is_branch đã về 0 khi reset (thanh ghi ID/EX)
     wire [5:0] lookup_index;
     reg  [5:0] id_index, ex_index;
     wire pht_taken, btb_hit;
     wire [31:0] btb_target;
 
     // 1. Mặc định chỉ ghi lịch sử đã xác nhận. GHR_SPEC ghi thêm dự đoán tại IF.
-    ghr_gshare u_ghr (
+        ghr_gshare #(.GHR_SPEC(GHR_SPEC), .USE_GSHARE(USE_GSHARE)) u_ghr (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc), .lookup_index(lookup_index),
-`ifdef GHR_SPEC
         .spec_en(if_branch_accepted), .spec_taken(if_pred_taken), .rollback(mispredict_flush),
-`endif
         .update_en(resolve), .actual_taken(ex_actual_taken)
     );
 
@@ -71,8 +70,8 @@ module bp_top (
     );
 
     // BTB miss: CPU đi tiếp PC+4 kể cả khi bộ đếm thiên về Taken.
-    assign pred_taken = rst_n && pht_taken && btb_hit;
-    assign pred_target_pc = (rst_n && btb_hit) ? btb_target : 32'd0;
+    assign pred_taken = pht_taken && btb_hit;
+    assign pred_target_pc = btb_hit ? btb_target : 32'd0;
 
     // 5. CPU ưu tiên recover_pc hơn dự đoán mới và tự xóa IF/ID, ID/EX.
     bp_controller u_ctrl (

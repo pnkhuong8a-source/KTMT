@@ -11,10 +11,14 @@ module tb_ghr_gshare;
     wire [5:0] lookup_index;
     integer checks = 0, i;
 
-    ghr_gshare dut (.clk(clk), .rst_n(rst_n), .if_pc(if_pc), .lookup_index(lookup_index),
-`ifdef GHR_SPEC
-        .spec_en(spec_en), .spec_taken(spec_taken), .rollback(rollback),
+    `ifdef GHR_SPEC
+    localparam SPEC = 1;  // python scripts/test.py --spec
+`else
+    localparam SPEC = 0;  // python scripts/test.py
 `endif
+
+    ghr_gshare #(.GHR_SPEC(SPEC)) dut (.clk(clk), .rst_n(rst_n), .if_pc(if_pc), .lookup_index(lookup_index),
+        .spec_en(spec_en), .spec_taken(spec_taken), .rollback(rollback),
         .update_en(update_en), .actual_taken(actual_taken));
     always #5 clk = ~clk;
 

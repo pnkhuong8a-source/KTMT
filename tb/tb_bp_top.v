@@ -13,12 +13,15 @@ module tb_bp_top;
     reg stall_if = 0;
     reg [5:0] b_fetch_index;
     reg if_branch_accepted = 0, if_pred_taken = 0;
-    bp_top dut (
+    `ifdef GHR_SPEC
+    localparam SPEC = 1;  // python scripts/test.py --spec
+`else
+    localparam SPEC = 0;  // python scripts/test.py
+`endif
+    bp_top #(.GHR_SPEC(SPEC)) dut (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc),
         .stall_if(stall_if),
-`ifdef GHR_SPEC
         .if_branch_accepted(if_branch_accepted), .if_pred_taken(if_pred_taken),
-`endif
         .pred_taken(pred_taken), .pred_target_pc(pred_target_pc),
         .ex_is_branch(ex_is_branch), .ex_pc(ex_pc),
         .ex_actual_taken(ex_actual_taken), .ex_actual_target(ex_actual_target),

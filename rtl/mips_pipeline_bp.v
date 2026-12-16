@@ -3,7 +3,9 @@
 
 module mips_pipeline_bp #(
     parameter ENABLE_BP = 1,            // 1: Bật Gshare + BTB | 0: Tắt BP (Always Not Taken)
-    parameter IMEM_FILE = "sw/imem.hex" // Đường dẫn tính từ thư mục gốc repo (nơi chạy vvp)
+        parameter IMEM_FILE = "sw/imem.hex", // Đường dẫn tính từ thư mục gốc repo (nơi chạy vvp)
+    parameter GHR_SPEC   = 0,           // 1: GHR suy đoán tại IF + rollback khi flush
+    parameter USE_GSHARE = 1            // 1: Gshare | 0: bimodal (để so sánh)
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -12,7 +14,8 @@ module mips_pipeline_bp #(
     output wire [31:0] total_cycles,
     output wire [31:0] total_branches,
     output wire [31:0] total_flushes,
-    output wire [31:0] correct_preds
+    output wire [31:0] correct_preds,
+    output wire [31:0] total_instrs     // Số lệnh hoàn tất (tới WB), dùng để tính CPI
 );
 
     // ================= 1. TẦNG IF (INSTRUCTION FETCH) =================
@@ -55,6 +58,7 @@ module mips_pipeline_bp #(
     // ================= THANH GHI ỐNG DẪN IF/ID =================
     reg [31:0] id_pc, id_instr, id_pred_target;
     reg        id_pred_taken;
+    reg        id_valid;                // 1: lệnh thật, 0: bubble do reset/flush
 
     // rst_n: reset bất đồng bộ. mispredict_flush: xóa đồng bộ tại cạnh lên clk.
     always @(posedge clk or negedge rst_n) begin
@@ -63,7 +67,9 @@ module mips_pipeline_bp #(
             id_instr       <= 32'd0;
             id_pred_taken  <= 1'b0;
             id_pred_target <= 32'd0;
+            id_valid       <= 1'b0;
         end else if (mispredict_flush || draining_halt) begin
+            id_valid       <= 1'b0;
             id_pc          <= 32'd0;
             id_instr       <= 32'd0;
             id_pred_taken  <= 1'b0;
@@ -73,6 +79,7 @@ module mips_pipeline_bp #(
             id_instr       <= if_instr;
             id_pred_taken  <= pred_taken;
             id_pred_target <= pred_target_pc;
+            id_valid       <= 1'b1;
         end
     end
 
@@ -156,6 +163,7 @@ module mips_pipeline_bp #(
     reg [4:0]  ex_rs, ex_rt, ex_rd;
     reg        ex_reg_write, ex_mem_to_reg, ex_mem_write, ex_mem_read;
     reg        ex_alu_src, ex_reg_dst, ex_beq, ex_bne, ex_pred_taken, ex_halt;
+    reg        ex_valid;
     reg [2:0]  ex_alu_ctrl;
 
     // Chỉ R-type được hỗ trợ, store và nhánh đọc rt. Các lệnh tức thời và load ghi rt.
@@ -174,12 +182,14 @@ module mips_pipeline_bp #(
             ex_reg_write <= 0; ex_mem_to_reg <= 0; ex_mem_write <= 0; ex_mem_read <= 0;
             ex_alu_src <= 0; ex_reg_dst <= 0; ex_beq <= 0; ex_bne <= 0;
             ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0; ex_halt <= 0;
+            ex_valid <= 0;
         end else if (mispredict_flush || flush_id_ex) begin
             ex_pc <= 0; ex_rd1 <= 0; ex_rd2 <= 0; ex_imm_ext <= 0;
             ex_rs <= 0; ex_rt <= 0; ex_rd <= 0;
             ex_reg_write <= 0; ex_mem_to_reg <= 0; ex_mem_write <= 0; ex_mem_read <= 0;
             ex_alu_src <= 0; ex_reg_dst <= 0; ex_beq <= 0; ex_bne <= 0;
             ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0; ex_halt <= 0;
+            ex_valid <= 0;
         end else if (!halt) begin
             ex_pc <= id_pc; ex_rd1 <= id_rd1; ex_rd2 <= id_rd2; ex_imm_ext <= id_imm_ext;
             ex_rs <= id_rs; ex_rt <= id_rt; ex_rd <= id_rd;
@@ -189,6 +199,7 @@ module mips_pipeline_bp #(
             ex_beq <= id_beq; ex_bne <= id_bne; ex_alu_ctrl <= id_alu_ctrl;
             ex_pred_taken <= id_pred_taken; ex_pred_target <= id_pred_target;
             ex_halt <= id_halt;
+            ex_valid <= id_valid;
         end
     end
 
@@ -196,6 +207,7 @@ module mips_pipeline_bp #(
     reg  [31:0] mem_alu_out, mem_write_data, mem_pc;
     reg  [4:0]  mem_write_reg;
     reg         mem_reg_write, mem_mem_to_reg, mem_mem_write, mem_halt;
+    reg         mem_valid;
 
     // Cho syscall và các lệnh cũ hơn đi tới WB. Nếu syscall nằm sai đường,
     // nhánh ở EX vẫn phục hồi PC và xóa syscall khỏi ID tại cùng cạnh xung.
@@ -231,18 +243,14 @@ module mips_pipeline_bp #(
     wire [4:0]  ex_write_reg     = ex_reg_dst ? ex_rd : ex_rt;
 
     // Kết nối khối Branch Predictor (bp_top của Thành viên B, C, D, E)
-`ifdef GHR_SPEC
     wire if_is_branch = (if_instr[31:26] == 6'b000100) || (if_instr[31:26] == 6'b000101);
-`endif
-    bp_top u_bp_top (
+    bp_top #(.GHR_SPEC(GHR_SPEC), .USE_GSHARE(USE_GSHARE)) u_bp_top (
         .clk              (clk),
         .rst_n            (rst_n),
         .if_pc            (if_pc),
         .stall_if         (stall_if),
-`ifdef GHR_SPEC
         .if_branch_accepted(if_is_branch && fetch_enable && !mispredict_flush),
         .if_pred_taken    (pred_taken),
-`endif
         .pred_taken       (bp_pred_taken),
         .pred_target_pc   (bp_pred_target),
         .ex_is_branch     (ex_is_branch),
@@ -260,15 +268,19 @@ module mips_pipeline_bp #(
         if (!rst_n) begin
             mem_pc <= 0; mem_alu_out <= 0; mem_write_data <= 0; mem_write_reg <= 0;
             mem_reg_write <= 0; mem_mem_to_reg <= 0; mem_mem_write <= 0; mem_halt <= 0;
+            mem_valid <= 0;
         end else if (!halt) begin
             mem_halt <= ex_halt;
+            mem_valid <= ex_valid;
             mem_pc <= ex_pc; mem_alu_out <= ex_alu_out; mem_write_data <= reg_b_val;
             mem_write_reg <= ex_write_reg; mem_reg_write <= ex_reg_write;
             mem_mem_to_reg <= ex_mem_to_reg; mem_mem_write <= ex_mem_write;
         end
     end
 
-    reg [31:0] dmem [0:63];
+        reg [31:0] dmem [0:63];
+    integer m;
+    initial for (m = 0; m < 64; m = m + 1) dmem[m] = 32'd0; // Tránh đọc ra X khi lw trước sw
     always @(posedge clk) begin
         if (mem_mem_write && !halt)
             dmem[mem_alu_out[7:2]] <= mem_write_data;
@@ -305,12 +317,13 @@ module mips_pipeline_bp #(
         .rst_n            (rst_n),
         .halt             (halt),
         .ex_is_branch     (ex_is_branch),
-        .stall_ex         (1'b0),
+        .retire           (mem_valid),      // Lệnh thật đi từ MEM vào WB ở cạnh này
         .mispredict_flush (mispredict_flush),
         .total_cycles     (total_cycles),
         .total_branches   (total_branches),
         .total_flushes    (total_flushes),
-        .correct_preds    (correct_preds)
+        .correct_preds    (correct_preds),
+        .total_instrs     (total_instrs)
     );
 
 endmodule

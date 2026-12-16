@@ -29,9 +29,9 @@ module btb_cache (
     wire same_line  = update_en && (write_index == lookup_index);
     wire bypass_hit = same_line && (write_tag == lookup_tag);
 
-    // rst_n gates hit so it is a clean 0 during reset (valid[] is X before the first reset).
-    assign hit       = rst_n && (same_line ? bypass_hit
-                                           : (valid[lookup_index] && (tag[lookup_index] == lookup_tag)));
+    // valid[] is cleared by the async reset, so hit is already 0 during reset.
+    assign hit       = same_line ? bypass_hit
+                                 : (valid[lookup_index] && (tag[lookup_index] == lookup_tag));
     assign target_pc = !hit       ? 32'd0 :
                        bypass_hit ? update_target : target[lookup_index];
 
