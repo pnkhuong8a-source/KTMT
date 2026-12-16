@@ -6,6 +6,10 @@ module bp_top (
     input  wire        rst_n,           // Reset bất đồng bộ, tích cực thấp
     input  wire [31:0] if_pc,           // PC đang được đọc tại IF
     input  wire        stall_if,        // Load-use stall: giữ IF/ID, chèn bubble vào EX
+`ifdef GHR_SPEC
+    input  wire        if_branch_accepted, // IF chuyển beq/bne vào ID tại cạnh này
+    input  wire        if_pred_taken,      // Hướng CPU thực sự chọn (kể cả ENABLE_BP=0)
+`endif
     output wire        pred_taken,      // Chỉ nhảy khi có cả hướng và đích
     output wire [31:0] pred_target_pc,  // Chỉ có ý nghĩa khi pred_taken = 1
     input  wire        ex_is_branch,    // EX đang giải quyết beq/bne
@@ -23,9 +27,12 @@ module bp_top (
     wire pht_taken, btb_hit;
     wire [31:0] btb_target;
 
-    // 1. Mô hình thử chỉ ghi lịch sử đã xác nhận.
+    // 1. Mặc định chỉ ghi lịch sử đã xác nhận. GHR_SPEC ghi thêm dự đoán tại IF.
     ghr_gshare u_ghr (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc), .lookup_index(lookup_index),
+`ifdef GHR_SPEC
+        .spec_en(if_branch_accepted), .spec_taken(if_pred_taken), .rollback(mispredict_flush),
+`endif
         .update_en(resolve), .actual_taken(ex_actual_taken)
     );
 

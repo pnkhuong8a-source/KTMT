@@ -11,9 +11,14 @@ module tb_bp_top;
     localparam [31:0] PC = 32'h40, DEST = 32'h80;
     always #5 clk = ~clk; // Chu kỳ 10 ns
     reg stall_if = 0;
+    reg [5:0] b_fetch_index;
+    reg if_branch_accepted = 0, if_pred_taken = 0;
     bp_top dut (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc),
         .stall_if(stall_if),
+`ifdef GHR_SPEC
+        .if_branch_accepted(if_branch_accepted), .if_pred_taken(if_pred_taken),
+`endif
         .pred_taken(pred_taken), .pred_target_pc(pred_target_pc),
         .ex_is_branch(ex_is_branch), .ex_pc(ex_pc),
         .ex_actual_taken(ex_actual_taken), .ex_actual_target(ex_actual_target),
@@ -60,7 +65,9 @@ module tb_bp_top;
             if_pc = PC; #1;
             saved_taken = pred_taken; saved_target = pred_target_pc;
             saved_index = dut.lookup_index;
+            if_branch_accepted = 1; if_pred_taken = saved_taken;
             @(negedge clk); if_pc = PC + 4;
+            if_branch_accepted = 0;
             @(negedge clk); if_pc = PC + 8;
             ex_pc = PC; ex_pred_taken = saved_taken; ex_pred_target = saved_target;
             ex_is_branch = 1; ex_actual_taken = actual; ex_actual_target = target;
@@ -105,20 +112,29 @@ module tb_bp_top;
         branch(0, DEST); // Đã nhảy nhưng phải quay lại PC+4
         rst_n = 0; #1;
         check(!pred_taken && !mispredict_flush, "Reset after training");
-        // Hai nhánh liên tiếp: A nhảy đúng đến B. Khi A cập nhật GHR,
-        // B đã qua IF nên phải giữ chỉ số cũ, dù GHR vừa đổi từ 0 sang 1.
+        // Hai nhánh liên tiếp: A được đoán Taken đến B, B được đoán Not Taken.
+        // B phải dùng chỉ số đã chụp tại IF dù lịch sử thay đổi trước khi B tới EX.
         @(negedge clk); rst_n = 1; if_pc = PC;
+        if_branch_accepted = 1; if_pred_taken = 1;
         @(negedge clk); if_pc = DEST;
+        if_pred_taken = 0;
+        #1; b_fetch_index = dut.lookup_index;
+`ifdef GHR_SPEC
+        check(b_fetch_index === 6'h21, "B sees A's prediction before A resolves");
+`else
+        check(b_fetch_index === 6'h20, "B sees only resolved branches at IF");
+`endif
         @(negedge clk); if_pc = DEST + 4;
+        if_branch_accepted = 0;
         ex_is_branch = 1; ex_pc = PC; ex_pred_taken = 1; ex_actual_taken = 1;
         ex_pred_target = DEST; ex_actual_target = DEST;
         @(negedge clk); ex_pc = DEST; ex_pred_taken = 0; ex_actual_taken = 1;
         ex_actual_target = 32'hc0; if_pc = DEST; #1;
-        check(dut.ex_index === 6'h20 && dut.lookup_index === 6'h21,
+        check(dut.ex_index === b_fetch_index && dut.lookup_index != b_fetch_index,
               "Consecutive branches: use captured index, not current GHR");
         @(negedge clk); ex_is_branch = 0;
-        // Sau hai nhánh Taken, GHR = 3. PC 0x8C cho chỉ số 0x23 XOR 3 = 0x20.
-        if_pc = 32'h8c; #1;
+        // Sau hai nhánh Taken, GHR = 3. Đọc lại đúng dòng B đã huấn luyện.
+        if_pc = {24'd0, (b_fetch_index ^ 6'h03), 2'b00}; #1;
         check(dut.pht_taken, "Flush still trains the original PHT entry");
         $display("ALL PASS: %0d checks", checks);
         $finish;

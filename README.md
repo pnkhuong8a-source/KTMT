@@ -7,7 +7,8 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 | Thư mục | Nội dung |
 | :--- | :--- |
 | `rtl/` | Mã thiết kế tổng hợp được: `mips_pipeline_bp.v`, `bp_top.v`, `bp_controller.v`, `ghr_gshare.v`, `pht_2bit.v`, `btb_cache.v`, `perf_counter.v` |
-| `tb/`  | Testbench: `tb_mips_bp.v` (tích hợp), `tb_bp_top.v`, `tb_pht_2bit.v`, `tb_btb_cache.v`, `tb_ghr_gshare.v`, `tb_perf_counter.v` |
+| `tb/`  | 5 testbench cho các khối và 2 testbench CPU. `tb_mips_bp.v` so sánh hiệu năng. `tb_pipeline_hazards.v` chạy chương trình hồi quy trong `tb/data/`. |
+| `scripts/` | `test.py` biên dịch và chạy các testbench bằng Icarus Verilog |
 | `sw/`  | Chương trình kiểm thử: `test_program.asm` ↔ `imem.hex`, `test_loaduse.asm` ↔ `imem_loaduse.hex` |
 | `sim/` | Thư mục chứa file `.vvp`, `.vcd` sinh ra khi chạy (đã bỏ qua trong `.gitignore`) |
 | `docs/`| Tài liệu phân công, ảnh dạng sóng |
@@ -15,8 +16,9 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 ## 2. Thông số vi kiến trúc
 
 - **Pipeline 5 tầng** IF – ID – EX – MEM – WB. Lệnh hỗ trợ: `add, sub, and, or, slt, addi, andi, lw, sw, beq, bne, syscall`.
-- **Kết thúc chương trình:** lệnh `syscall` (`0x0000000C`). CPU dừng (`halt = 1`) khi `syscall` tới tầng WB, nên không phụ thuộc độ dài chương trình.
-- **GHR:** 6 bit, chỉ cập nhật bằng kết quả thực tại EX (non-speculative). Chỉ số Gshare = `PC[7:2] XOR GHR`.
+- `andi` mở rộng hằng 16 bit bằng số 0. Bộ giải mã bỏ qua các mã hàm R-type ngoài tập lệnh trên.
+- Khi `syscall` (`0x0000000C`) tới ID, CPU ngừng nhận lệnh mới. Các lệnh cũ hơn hoàn tất và `halt` lên 1 khi `syscall` tới WB. Nếu nhánh ở EX phát hiện đoán sai, nó hủy cả `syscall` trên đường sai và CPU tiếp tục từ `recover_pc`.
+- Chỉ số Gshare bằng `PC[7:2] XOR GHR`. GHR mặc định lưu 6 kết quả nhánh đã xác nhận tại EX. Tùy chọn `-DGHR_SPEC` dùng thêm lịch sử dự đoán. Mỗi nhánh được nhận từ IF vào ID dịch lịch sử một lần. Khi flush, GHR khôi phục từ lịch sử đã xác nhận và kết quả thực của nhánh ở EX.
 - **PHT:** 64 mục, bộ đếm bão hòa 2 bit, reset về `01` (weakly not taken). Có bypass đọc–ghi cùng chu kỳ.
 - **BTB:** ánh xạ trực tiếp 64 mục, chỉ số `PC[7:2]`, tag `PC[31:8]` (24 bit). Có bypass đọc–ghi cùng chu kỳ.
 - **Quy tắc dự đoán:** `pred_taken = PHT dự đoán Taken AND BTB hit`. BTB miss thì đi tiếp `PC + 4`.
@@ -25,11 +27,11 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 ## 3. Xử lý hazard
 
 - **Forwarding** từ EX/MEM và MEM/WB về đầu vào ALU.
-- **Load-use stall** 1 chu kỳ: `stall_if = ex_mem_read && (ex_rt != 0) && (ex_rt == id_rs || ex_rt == id_rt)`.
+- Sau `lw`, CPU chờ 1 chu kỳ nếu lệnh ở ID đọc thanh ghi mà `lw` sắp ghi và thanh ghi đó khác `$zero`. Các lệnh R-type được hỗ trợ, `sw`, `beq` và `bne` đọc cả `rs` và `rt`. Các lệnh `addi`, `andi` và `lw` chỉ đọc `rs`.
   Khi stall, `bp_top` giữ nguyên `id_index` và chèn bubble vào `ex_index`, nên lệnh nhánh luôn huấn luyện đúng dòng PHT đã dùng lúc dự đoán.
 - **Reset và flush tách biệt:** `rst_n` là reset bất đồng bộ; `mispredict_flush` và bubble là xóa đồng bộ (chỉ xét tại cạnh lên clk).
 
-## 4. Kết quả mô phỏng (`tb/tb_mips_bp.v`, Icarus Verilog 12)
+## 4. Kết quả mô phỏng (`tb/tb_mips_bp.v`, Icarus Verilog 13.0)
 
 | Thông số | P1 Cơ sở (ANT) | P1 Gshare + BTB | P2 Cơ sở (ANT) | P2 Gshare + BTB |
 | :--- | ---: | ---: | ---: | ---: |
@@ -43,26 +45,26 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 P1 = `sw/test_program.asm` (2 vòng lặp lồng nhau). P2 = `sw/test_loaduse.asm` (`lw` ngay trước `beq`, 6 nhịp load-use stall).
 ANT = Always Not Taken (`ENABLE_BP = 0`). Mỗi lần flush ít hơn tiết kiệm đúng 2 chu kỳ.
 
-## 5. Chạy mô phỏng (PowerShell hoặc terminal, đứng ở thư mục gốc repo)
+Với `-DGHR_SPEC`, Gshare chạy P1 trong 96 chu kỳ, đoán đúng 15/27 nhánh và flush 12 lần. P2 chạy trong 57 chu kỳ, đoán đúng 6/11 nhánh và flush 5 lần.
+
+## 5. Chạy mô phỏng
+
+Đưa `iverilog` và `vvp` vào `PATH`. Từ thư mục gốc repo, dùng Python 3 để chạy cả 7 testbench. Mỗi lệnh dưới đây chạy một chế độ GHR và trả mã lỗi nếu biên dịch hoặc kiểm tra thất bại.
 
 ```powershell
-# Tích hợp toàn CPU (in bảng kết quả và ALL PASS)
-iverilog -o sim/mips_sim.vvp rtl/*.v tb/tb_mips_bp.v
+python scripts/test.py
+python scripts/test.py --spec
+```
+
+Để chạy riêng bài so sánh hiệu năng và xem dạng sóng của lần chạy đó, dùng các lệnh sau.
+
+```powershell
+iverilog -g2012 -Wall -y rtl -s tb_mips_bp -o sim/mips_sim.vvp tb/tb_mips_bp.v
 vvp sim/mips_sim.vvp
-
-# Từng khối
-iverilog -o sim/pht.vvp rtl/pht_2bit.v tb/tb_pht_2bit.v;       vvp sim/pht.vvp
-iverilog -o sim/btb.vvp rtl/btb_cache.v tb/tb_btb_cache.v;     vvp sim/btb.vvp
-iverilog -o sim/ghr.vvp rtl/ghr_gshare.v tb/tb_ghr_gshare.v;   vvp sim/ghr.vvp
-iverilog -o sim/pc.vvp  rtl/perf_counter.v tb/tb_perf_counter.v; vvp sim/pc.vvp
-iverilog -o sim/bp.vvp  rtl/bp_top.v rtl/bp_controller.v rtl/ghr_gshare.v rtl/pht_2bit.v rtl/btb_cache.v tb/tb_bp_top.v; vvp sim/bp.vvp
-
-# Xem dạng sóng
 gtkwave sim/mips_bp_wave.vcd
 ```
 
-Trên Windows, nếu `rtl/*.v` không được mở rộng, liệt kê đủ 7 file trong `rtl/`.
-Cảnh báo `$readmemh ... Not enough words` là bình thường: chương trình ngắn hơn 64 từ, phần còn lại đã được khởi tạo bằng `nop`.
+Cảnh báo `$readmemh ... Not enough words` xuất hiện khi chương trình mẫu ngắn hơn 64 từ. Bộ nhớ lệnh đã khởi tạo các từ còn lại bằng `nop`.
 
 ## 6. Thay đổi chương trình kiểm thử
 

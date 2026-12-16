@@ -5,11 +5,17 @@
 //   P1: sw/imem.hex          (2 vòng lặp lồng nhau, kỳ vọng $s0 = 12)
 //   P2: sw/imem_loaduse.hex  (lw ngay trước beq -> load-use stall, kỳ vọng $s0 = 10)
 // Chạy từ thư mục gốc repo:
-//   iverilog -o sim/mips_sim.vvp rtl/*.v tb/tb_mips_bp.v && vvp sim/mips_sim.vvp
+//   iverilog -g2012 -y rtl -s tb_mips_bp -o sim/mips_sim.vvp tb/tb_mips_bp.v
+//   vvp sim/mips_sim.vvp
 module tb_mips_bp;
     reg clk;
     reg rst_n;
     integer errors = 0;
+`ifdef GHR_SPEC
+    localparam P1_BP_FLUSHES = 12;
+`else
+    localparam P1_BP_FLUSHES = 14;
+`endif
 
     wire        h1b, h1p, h2b, h2p;
     wire [31:0] s1b, s1p, s2b, s2p;
@@ -36,16 +42,18 @@ module tb_mips_bp;
     always @(posedge clk) if (rst_n && !h2p && u_p2_bp.stall_if) stalls_p2 = stalls_p2 + 1;
 
     // Hồi quy đồng bộ chỉ số: lệnh nhánh ở EX phải dùng đúng chỉ số Gshare đã chụp
-    // ở IF. Testbench tự giữ một bản sao chỉ số theo PC lúc lệnh vào IF/ID.
-    reg [5:0] idx_at_fetch [0:63];
+    // ở IF. Theo dõi từng lần nạp lệnh, kể cả khi PC xuất hiện lại trong vòng lặp.
+    reg [5:0] fetched_index, issued_index;
     always @(posedge clk) begin
-        if (rst_n && !u_p2_bp.stall_id && !u_p2_bp.mispredict_flush && !h2p)
-            idx_at_fetch[u_p2_bp.if_pc[7:2]] <= u_p2_bp.u_bp_top.lookup_index;
-        if (rst_n && u_p2_bp.ex_is_branch &&
-            u_p2_bp.u_bp_top.ex_index !== idx_at_fetch[u_p2_bp.ex_pc[7:2]]) begin
+        if (rst_n && !u_p2_bp.stall_id && !u_p2_bp.mispredict_flush && !h2p) begin
+            fetched_index <= u_p2_bp.u_bp_top.lookup_index;
+            issued_index <= fetched_index;
+        end
+        if (rst_n && !h2p && u_p2_bp.ex_is_branch &&
+            u_p2_bp.u_bp_top.ex_index !== issued_index) begin
             $display("FAIL @%0t: nhanh PC=%h dung ex_index=%0d, ky vong %0d (lech do stall)",
                      $time, u_p2_bp.ex_pc, u_p2_bp.u_bp_top.ex_index,
-                     idx_at_fetch[u_p2_bp.ex_pc[7:2]]);
+                     issued_index);
             errors = errors + 1;
         end
     end
@@ -87,7 +95,7 @@ module tb_mips_bp;
         $dumpvars(0, tb_mips_bp);
 
         clk = 0; rst_n = 0;
-        #15 rst_n = 1;
+        @(negedge clk); rst_n = 1;
 
         wait(h1b && h1p && h2b && h2p);
         #20;
@@ -104,10 +112,15 @@ module tb_mips_bp;
         $display("==========================================================");
         check(s1b == 32'd12 && s1p == 32'd12, "P1: $s0 = 12 (ca hai cau hinh)");
         check(s2b == 32'd10 && s2p == 32'd10, "P2: $s0 = 10 (ca hai cau hinh)");
-        check(b1b == b1p && b2b == b2p,       "So lenh nhanh giong nhau giua 2 cau hinh");
-        check(stalls_p2 > 0,                  "P2 co xay ra load-use stall");
-        if (errors == 0) $display("ALL PASS");
-        else             $display("CO %0d LOI", errors);
+        check(b1b == 27 && b1p == 27, "P1: 27 nhanh (ca hai cau hinh)");
+        check(b2b == 11 && b2p == 11, "P2: 11 nhanh (ca hai cau hinh)");
+        check(f1b == 17 && f1p == P1_BP_FLUSHES, "P1: so lan flush cua ANT va Gshare");
+        check(f2b == 6 && f2p == 5, "P2: so lan flush cua ANT va Gshare");
+        check(stalls_p2 == 6, "P2: 6 nhip load-use stall");
+        check(c1b == 69 + 3 + 2*f1b && c1p == 69 + 3 + 2*f1p, "P1: chu ky theo so lenh va flush");
+        check(c2b == 38 + 3 + 6 + 2*f2b && c2p == 38 + 3 + 6 + 2*f2p, "P2: chu ky theo so lenh, stall va flush");
+        if (errors) $fatal(1, "CO %0d LOI", errors);
+        $display("ALL PASS");
         $finish;
     end
 endmodule
