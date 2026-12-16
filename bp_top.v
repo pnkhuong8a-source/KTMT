@@ -25,8 +25,7 @@ module bp_top (
     wire pht_taken, btb_hit;
     wire [31:0] btb_target;
 
-    // 1. Giao diện đề xuất cho TV3. Mô hình thử chỉ ghi lịch sử đã xác nhận.
-    // Nếu TV3 dùng lịch sử suy đoán, cần thống nhất thêm giao diện rollback.
+    // 1. Mô hình thử chỉ ghi lịch sử đã xác nhận.
     ghr_gshare u_ghr (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc), .lookup_index(lookup_index),
         .update_en(resolve), .actual_taken(ex_actual_taken)
@@ -50,7 +49,7 @@ module bp_top (
         end
     end
 
-    // 3. Dùng đúng cổng PHT của TV5. Dù đoán sai vẫn phải học kết quả thực.
+    // 3. Dù đoán sai vẫn phải học kết quả thực.
     // Tại cạnh flush, PHT nhận ex_index cũ trước khi thanh ghi bị xóa.
     pht_2bit u_pht (
         .clk(clk), .rst_n(rst_n), .lookup_index(lookup_index),
@@ -58,7 +57,7 @@ module bp_top (
         .update_index(ex_index), .actual_taken(ex_actual_taken)
     );
 
-    // 4. Giao diện đề xuất cho TV4. BTB chỉ ghi đích khi nhánh thực sự nhảy.
+    // 4. BTB chỉ ghi đích khi nhánh thực sự nhảy.
     btb_cache u_btb (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc), .hit(btb_hit),
         .target_pc(btb_target), .update_en(resolve && ex_actual_taken),
