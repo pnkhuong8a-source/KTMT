@@ -32,7 +32,7 @@ module tb_perf_counter;
 
     initial begin
         // Xuất file dạng sóng để mở bằng GTKWave
-        $dumpfile("dump.vcd");
+        $dumpfile("sim/perf_counter.vcd");
         $dumpvars(0, tb_perf_counter);
 
         // Khởi tạo ban đầu

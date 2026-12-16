@@ -45,7 +45,7 @@ module tb_btb_cache;
     endtask
 
     initial begin
-        $dumpfile("btb_cache.vcd");
+        $dumpfile("sim/btb_cache.vcd");
         $dumpvars(0, tb_btb_cache);
 
         // 1. Reset: every entry must miss.
@@ -93,6 +93,23 @@ module tb_btb_cache;
         check_lookup(32'h0000_0200, 0, 0);
         check_lookup(32'h8000_0200 ^ 32'h0000_0100, 0, 0);
         $display("PASS full 24-bit tag compare");
+
+        // 8b. Read-during-write bypass: same line, same cycle -> IF sees new entry.
+        @(negedge clk);
+        if_pc = 32'h0000_00C0; update_pc = 32'h0000_00C0; update_target = 32'h0000_0700;
+        update_en = 1; #1;
+        if (dut.valid[6'h30] !== 1'b0 || hit !== 1'b1 || target_pc !== 32'h0000_0700) begin
+            $display("FAIL bypass: hit=%b target=%h", hit, target_pc); $fatal(1);
+        end
+        checks = checks + 1;
+        // Same line but a different tag is being written: old entry is evicted -> miss.
+        update_pc = 32'h0000_01C0; #1;
+        if (hit !== 1'b0) begin $display("FAIL bypass tag mismatch"); $fatal(1); end
+        checks = checks + 1;
+        @(posedge clk); #1; update_en = 0;
+        check_lookup(32'h0000_01C0, 1, 32'h0000_0700);
+        check_lookup(32'h0000_00C0, 0, 0);
+        $display("PASS read-during-write bypass");
 
         // 9. Fill all 64 entries and read back.
         @(negedge clk); rst_n = 0; #1; @(negedge clk); rst_n = 1;

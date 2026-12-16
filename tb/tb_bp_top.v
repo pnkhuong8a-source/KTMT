@@ -10,14 +10,10 @@ module tb_bp_top;
     integer checks = 0, k;
     localparam [31:0] PC = 32'h40, DEST = 32'h80;
     always #5 clk = ~clk; // Chu kỳ 10 ns
-`ifdef BP_STALL
     reg stall_if = 0;
-`endif
     bp_top dut (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc),
-`ifdef BP_STALL
         .stall_if(stall_if),
-`endif
         .pred_taken(pred_taken), .pred_target_pc(pred_target_pc),
         .ex_is_branch(ex_is_branch), .ex_pc(ex_pc),
         .ex_actual_taken(ex_actual_taken), .ex_actual_target(ex_actual_target),
@@ -79,7 +75,7 @@ module tb_bp_top;
     endtask
 
     initial begin
-        $dumpfile("bp_top.vcd"); $dumpvars(0, tb_bp_top);
+        $dumpfile("sim/bp_top.vcd"); $dumpvars(0, tb_bp_top);
         @(negedge clk);
         check(!pred_taken && !mispredict_flush, "Reset");
         rst_n = 1; if_pc = PC; #1;
@@ -94,12 +90,10 @@ module tb_bp_top;
         try_ex(1,1,1,32'h90,1,DEST);
         ex_is_branch = 0;
         @(negedge clk);
-`ifdef BP_STALL
         // Giữ lệnh ở ID khi IF bị dừng một nhịp, rồi cho đi tiếp.
         if_pc = PC; @(negedge clk); if_pc = PC+4; stall_if = 1;
         @(negedge clk); stall_if = 0;
         @(negedge clk); check(dut.ex_index === 6'h10, "Stall preserves ID index");
-`endif
         // Sau 6 lần Taken, GHR = 111111. Lần thứ 7 huấn luyện dòng ổn định.
         for (k = 0; k < 7; k = k + 1) branch(1, DEST);
         check(pred_taken && pred_target_pc === DEST, "Warm predictor: Taken and BTB hit");

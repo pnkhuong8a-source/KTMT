@@ -1,9 +1,13 @@
+`timescale 1ns/1ps
+`default_nettype none
+
 module mips_pipeline_bp #(
-    parameter ENABLE_BP = 1 // 1: Bật Gshare + BTB | 0: Tắt BP (Always Not Taken)
+    parameter ENABLE_BP = 1,            // 1: Bật Gshare + BTB | 0: Tắt BP (Always Not Taken)
+    parameter IMEM_FILE = "sw/imem.hex" // Đường dẫn tính từ thư mục gốc repo (nơi chạy vvp)
 )(
     input  wire        clk,
     input  wire        rst_n,
-    output wire        halt,
+    output wire        halt,            // 1 khi lệnh syscall tới tầng WB
     output wire [31:0] reg_s0_out,      // Xuất thanh ghi $s0 để kiểm tra kết quả (kỳ vọng = 12)
     output wire [31:0] total_cycles,
     output wire [31:0] total_branches,
@@ -26,9 +30,12 @@ module mips_pipeline_bp #(
     wire        stall_if, stall_id, flush_id_ex;
 
     // Bộ nhớ lệnh (64 từ 32-bit)
+    // Khởi tạo toàn bộ về 0 (nop) để vùng sau chương trình không chứa X.
     reg [31:0] imem [0:63];
+    integer k;
     initial begin
-        $readmemh("imem.hex", imem);
+        for (k = 0; k < 64; k = k + 1) imem[k] = 32'd0;
+        $readmemh(IMEM_FILE, imem);
     end
     wire [31:0] if_instr = imem[if_pc[7:2]];
 
@@ -47,8 +54,14 @@ module mips_pipeline_bp #(
     reg [31:0] id_pc, id_instr, id_pred_target;
     reg        id_pred_taken;
 
+    // rst_n: reset bất đồng bộ. mispredict_flush: xóa đồng bộ tại cạnh lên clk.
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n || mispredict_flush) begin
+        if (!rst_n) begin
+            id_pc          <= 32'd0;
+            id_instr       <= 32'd0;
+            id_pred_taken  <= 1'b0;
+            id_pred_target <= 32'd0;
+        end else if (mispredict_flush) begin
             id_pc          <= 32'd0;
             id_instr       <= 32'd0;
             id_pred_taken  <= 1'b0;
@@ -73,12 +86,15 @@ module mips_pipeline_bp #(
     reg        id_alu_src, id_reg_dst, id_beq, id_bne;
     reg [2:0]  id_alu_ctrl;
 
+    // syscall (0x0000000C) dùng làm lệnh kết thúc chương trình.
+    wire id_halt = (id_instr == 32'h0000000c);
+
     always @(*) begin
         id_reg_write = 0; id_mem_to_reg = 0; id_mem_write = 0; id_mem_read = 0;
         id_alu_src = 0; id_reg_dst = 0; id_beq = 0; id_bne = 0; id_alu_ctrl = 3'b010;
         case (id_op)
             6'b000000: begin // R-type
-                if (id_instr != 32'd0) begin
+                if (id_instr != 32'd0 && !id_halt) begin
                     id_reg_write = 1; id_reg_dst = 1;
                     case (id_funct)
                         6'b100000: id_alu_ctrl = 3'b010; // add
@@ -137,20 +153,29 @@ module mips_pipeline_bp #(
     reg [31:0] ex_pc, ex_rd1, ex_rd2, ex_imm_ext, ex_pred_target;
     reg [4:0]  ex_rs, ex_rt, ex_rd;
     reg        ex_reg_write, ex_mem_to_reg, ex_mem_write, ex_mem_read;
-    reg        ex_alu_src, ex_reg_dst, ex_beq, ex_bne, ex_pred_taken;
+    reg        ex_alu_src, ex_reg_dst, ex_beq, ex_bne, ex_pred_taken, ex_halt;
     reg [2:0]  ex_alu_ctrl;
 
-    assign stall_if    = ex_mem_read && ((ex_rt == id_rs) || (ex_rt == id_rt));
+    // Load-use hazard. Bỏ qua $zero vì $zero luôn bằng 0, không cần chờ.
+    assign stall_if    = ex_mem_read && (ex_rt != 5'd0) &&
+                         ((ex_rt == id_rs) || (ex_rt == id_rt));
     assign stall_id    = stall_if;
     assign flush_id_ex = stall_if;
 
+    // rst_n: reset bất đồng bộ. Flush/bubble (đoán sai hoặc load-use): xóa đồng bộ.
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n || mispredict_flush || flush_id_ex) begin
+        if (!rst_n) begin
             ex_pc <= 0; ex_rd1 <= 0; ex_rd2 <= 0; ex_imm_ext <= 0;
             ex_rs <= 0; ex_rt <= 0; ex_rd <= 0;
             ex_reg_write <= 0; ex_mem_to_reg <= 0; ex_mem_write <= 0; ex_mem_read <= 0;
             ex_alu_src <= 0; ex_reg_dst <= 0; ex_beq <= 0; ex_bne <= 0;
-            ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0;
+            ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0; ex_halt <= 0;
+        end else if (mispredict_flush || flush_id_ex) begin
+            ex_pc <= 0; ex_rd1 <= 0; ex_rd2 <= 0; ex_imm_ext <= 0;
+            ex_rs <= 0; ex_rt <= 0; ex_rd <= 0;
+            ex_reg_write <= 0; ex_mem_to_reg <= 0; ex_mem_write <= 0; ex_mem_read <= 0;
+            ex_alu_src <= 0; ex_reg_dst <= 0; ex_beq <= 0; ex_bne <= 0;
+            ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0; ex_halt <= 0;
         end else if (!halt) begin
             ex_pc <= id_pc; ex_rd1 <= id_rd1; ex_rd2 <= id_rd2; ex_imm_ext <= id_imm_ext;
             ex_rs <= id_rs; ex_rt <= id_rt; ex_rd <= id_rd;
@@ -159,13 +184,14 @@ module mips_pipeline_bp #(
             ex_alu_src <= id_alu_src; ex_reg_dst <= id_reg_dst;
             ex_beq <= id_beq; ex_bne <= id_bne; ex_alu_ctrl <= id_alu_ctrl;
             ex_pred_taken <= id_pred_taken; ex_pred_target <= id_pred_target;
+            ex_halt <= id_halt;
         end
     end
 
     // ================= 3. TẦNG EX (EXECUTE & BRANCH RESOLUTION) =================
     reg  [31:0] mem_alu_out, mem_write_data, mem_pc;
     reg  [4:0]  mem_write_reg;
-    reg         mem_reg_write, mem_mem_to_reg, mem_mem_write;
+    reg         mem_reg_write, mem_mem_to_reg, mem_mem_write, mem_halt;
 
     wire [1:0] fwd_a = (mem_reg_write && (mem_write_reg != 0) && (mem_write_reg == ex_rs)) ? 2'b10 :
                        (wb_reg_write  && (wb_write_reg  != 0) && (wb_write_reg  == ex_rs)) ? 2'b01 : 2'b00;
@@ -201,9 +227,7 @@ module mips_pipeline_bp #(
         .clk              (clk),
         .rst_n            (rst_n),
         .if_pc            (if_pc),
-    `ifdef BP_STALL
         .stall_if         (stall_if),
-    `endif
         .pred_taken       (bp_pred_taken),
         .pred_target_pc   (bp_pred_target),
         .ex_is_branch     (ex_is_branch),
@@ -220,8 +244,9 @@ module mips_pipeline_bp #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             mem_pc <= 0; mem_alu_out <= 0; mem_write_data <= 0; mem_write_reg <= 0;
-            mem_reg_write <= 0; mem_mem_to_reg <= 0; mem_mem_write <= 0;
+            mem_reg_write <= 0; mem_mem_to_reg <= 0; mem_mem_write <= 0; mem_halt <= 0;
         end else if (!halt) begin
+            mem_halt <= ex_halt;
             mem_pc <= ex_pc; mem_alu_out <= ex_alu_out; mem_write_data <= reg_b_val;
             mem_write_reg <= ex_write_reg; mem_reg_write <= ex_reg_write;
             mem_mem_to_reg <= ex_mem_to_reg; mem_mem_write <= ex_mem_write;
@@ -237,13 +262,14 @@ module mips_pipeline_bp #(
 
     reg [31:0] wb_pc, wb_alu_out, wb_read_data;
     reg [4:0]  wb_write_reg_r;
-    reg        wb_reg_write_r, wb_mem_to_reg;
+    reg        wb_reg_write_r, wb_mem_to_reg, wb_halt;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wb_pc <= 0; wb_alu_out <= 0; wb_read_data <= 0;
-            wb_write_reg_r <= 0; wb_reg_write_r <= 0; wb_mem_to_reg <= 0;
+            wb_write_reg_r <= 0; wb_reg_write_r <= 0; wb_mem_to_reg <= 0; wb_halt <= 0;
         end else if (!halt) begin
+            wb_halt <= mem_halt;
             wb_pc <= mem_pc; wb_alu_out <= mem_alu_out; wb_read_data <= mem_read_data;
             wb_write_reg_r <= mem_write_reg; wb_reg_write_r <= mem_reg_write;
             wb_mem_to_reg <= mem_mem_to_reg;
@@ -254,7 +280,9 @@ module mips_pipeline_bp #(
     assign wb_write_reg  = wb_write_reg_r;
     assign wb_write_data = wb_mem_to_reg ? wb_read_data : wb_alu_out;
 
-    assign halt = (wb_pc == 32'h00000030);
+    // Dừng khi syscall tới WB: mọi lệnh trước nó đã ghi xong, không phụ thuộc
+    // độ dài chương trình (trước đây khóa cứng wb_pc == 0x30).
+    assign halt = wb_halt;
 
     // ================= BỘ ĐẾM HIỆU NĂNG PERF_COUNTER =================
     perf_counter u_perf_counter (
@@ -271,3 +299,4 @@ module mips_pipeline_bp #(
     );
 
 endmodule
+`default_nettype wire

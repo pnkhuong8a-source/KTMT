@@ -5,9 +5,7 @@ module bp_top (
     input  wire        clk,
     input  wire        rst_n,           // Reset bất đồng bộ, tích cực thấp
     input  wire [31:0] if_pc,           // PC đang được đọc tại IF
-`ifdef BP_STALL
-    input  wire        stall_if,        // Giữ IF/ID và chèn bubble vào EX
-`endif
+    input  wire        stall_if,        // Load-use stall: giữ IF/ID, chèn bubble vào EX
     output wire        pred_taken,      // Chỉ nhảy khi có cả hướng và đích
     output wire [31:0] pred_target_pc,  // Chỉ có ý nghĩa khi pred_taken = 1
     input  wire        ex_is_branch,    // EX đang giải quyết beq/bne
@@ -35,14 +33,15 @@ module bp_top (
     // Nhánh trước có thể đổi GHR khi nhánh sau đang ở ID. Tính lại chỉ số
     // bằng GHR mới tại EX sẽ làm cập nhật nhầm bộ đếm của nhánh sau.
     always @(posedge clk or negedge rst_n) begin
-        if (!rst_n || mispredict_flush) begin
+        if (!rst_n) begin                 // Reset bất đồng bộ: chỉ rst_n
             id_index <= 6'd0;
             ex_index <= 6'd0;
-`ifdef BP_STALL
+        end else if (mispredict_flush) begin // Flush đồng bộ: chỉ xét tại cạnh lên clk
+            id_index <= 6'd0;
+            ex_index <= 6'd0;
         end else if (stall_if) begin
             // id_index giữ nguyên. Bubble không được cập nhật PHT vì ex_is_branch=0.
             ex_index <= 6'd0;
-`endif
         end else begin
             id_index <= lookup_index;
             ex_index <= id_index;

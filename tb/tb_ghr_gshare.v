@@ -47,7 +47,7 @@ module tb_ghr_gshare;
     endtask
 
     initial begin
-        $dumpfile("ghr_gshare.vcd");
+        $dumpfile("sim/ghr_gshare.vcd");
         $dumpvars(0, tb_ghr_gshare);
 
         // 1. Reset: GHR = 0 so index = PC[7:2].

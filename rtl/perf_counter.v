@@ -1,3 +1,6 @@
+`timescale 1ns/1ps
+`default_nettype none
+
 module perf_counter (
     input  wire        clk,
     input  wire        rst_n,
@@ -31,3 +34,4 @@ module perf_counter (
     assign correct_preds = total_branches - total_flushes;
 
 endmodule
+`default_nettype wire

@@ -28,5 +28,5 @@ SKIP_ADD:
     bne  $t0, $t1, OUTER_LOOP   # 0x2C: 1509FFF8 | Neu i != 3 thi quay lai OUTER_LOOP
 
 END:
-    nop                         # 0x30: 00000000 | Lenh bao hieu ket thuc (kich hoat halt)
-    nop                         # 0x34: 00000000 | Lenh dem cuoi bo nho lenh
+    addi $v0, $zero, 10         # 0x30: 2002000A | $v0 = 10 (dich vu exit cua MARS)
+    syscall                     # 0x34: 0000000C | Ket thuc chuong trinh: CPU dung khi lenh nay toi WB

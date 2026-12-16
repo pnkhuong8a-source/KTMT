@@ -37,15 +37,16 @@ module tb_pht_2bit;
             @(negedge clk);
             update_index = idx; update_en = en; actual_taken = outcome;
             @(posedge clk); #1;
+            update_en = 0; // Hết chu kỳ ghi: đọc lại giá trị đã lưu (không bypass)
             check_state(idx, expected);
             $display("PASS idx=%0d en=%b actual=%b state=%b pred=%b",
                      idx, en, outcome, expected, pred_taken);
-            @(negedge clk); update_en = 0;
+            @(negedge clk);
         end
     endtask
 
     initial begin
-        $dumpfile("pht_2bit.vcd");
+        $dumpfile("sim/pht_2bit.vcd");
         $dumpvars(0,tb_pht_2bit);
         #1 rst_n = 0;
         #2;
@@ -74,15 +75,35 @@ module tb_pht_2bit;
             @(posedge clk); #1;
             if (pred_taken !== 1'b1) $fatal(1,"Independent lookup failed");
             checks = checks + 1;
+            update_en = 0;
             check_state(i[5:0], 2'b10);
-            @(negedge clk); update_en = 0;
+            @(negedge clk);
         end
         for (i = 0; i < 64; i = i + 1) check_state(i[5:0],2'b10);
+        // Read-during-write bypass: IF đọc đúng dòng EX đang ghi trong cùng chu kỳ.
+        // Trước cạnh lên, bộ nhớ vẫn giữ giá trị cũ nhưng pred_taken phải là giá trị mới.
+        @(negedge clk);
+        lookup_index = 5; update_index = 5; update_en = 1; actual_taken = 0; #1;
+        if (dut.counters[5] !== 2'b10 || pred_taken !== 1'b0) $fatal(1,"Bypass 10->01 failed");
+        checks = checks + 1;
+        @(posedge clk); #1; update_en = 0; check_state(5, 2'b01);
+        @(negedge clk);
+        update_en = 1; actual_taken = 1; #1;
+        if (dut.counters[5] !== 2'b01 || pred_taken !== 1'b1) $fatal(1,"Bypass 01->10 failed");
+        checks = checks + 1;
+        @(posedge clk); #1; update_en = 0; check_state(5, 2'b10);
+        // Khác dòng: không bypass, đọc giá trị đã lưu.
+        @(negedge clk);
+        lookup_index = 6; update_index = 5; update_en = 1; actual_taken = 0; #1;
+        if (pred_taken !== 1'b1) $fatal(1,"No-bypass on different index failed");
+        checks = checks + 1;
+        @(posedge clk); #1; update_en = 0; check_state(5, 2'b01);
+        $display("PASS read-during-write bypass");
         // Reset priority even when update_en is asserted.
         @(negedge clk); update_en = 1; actual_taken = 1; rst_n = 0;
         #1;
         for (i = 0; i < 64; i = i + 1) check_state(i[5:0],2'b01);
-        $display("ALL PASS: %0d checks; 8/8 FSM transitions; 64/64 entries.",checks);
+        $display("ALL PASS: %0d checks; 8/8 FSM transitions; 64/64 entries; bypass.",checks);
         $finish;
     end
     initial begin #20000; $fatal(1,"TIMEOUT"); end

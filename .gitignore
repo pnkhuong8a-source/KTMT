@@ -1,2 +1,5 @@
+# Sản phẩm mô phỏng (tạo lại được, không commit)
 *.vvp
 *.vcd
+sim/*
+!sim/.gitkeep
