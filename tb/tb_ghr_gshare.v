@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 `default_nettype none
-// Default:  iverilog -g2012 -o ghr.vvp ghr_gshare.v tb_ghr_gshare.v && vvp ghr.vvp
-// Rollback: iverilog -g2012 -DGHR_SPEC -o ghr_spec.vvp ghr_gshare.v tb_ghr_gshare.v && vvp ghr_spec.vvp
+// Run from the repository root with python scripts/test.py (committed history)
+// or python scripts/test.py --spec (speculative history and rollback).
 module tb_ghr_gshare;
     reg clk = 0;
     reg rst_n = 1;

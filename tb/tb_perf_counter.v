@@ -38,38 +38,34 @@ module tb_perf_counter;
         // Khởi tạo ban đầu
         clk = 0; rst_n = 0; halt = 0;
         ex_is_branch = 0; stall_ex = 0; mispredict_flush = 0;
-        #15 rst_n = 1;
-
-        // Chu kỳ 1: Lệnh thường (không phải nhánh)
-        @(posedge clk);
-        ex_is_branch = 0;
+        // Đổi đầu vào ở cạnh xuống, DUT lấy mẫu ở cạnh lên. Chu kỳ 1 là lệnh thường.
+        @(negedge clk); rst_n = 1;
 
         // Chu kỳ 2: Lệnh nhánh ĐOÁN ĐÚNG
-        @(posedge clk);
+        @(negedge clk);
         ex_is_branch = 1; mispredict_flush = 0;
 
         // Chu kỳ 3: Lệnh nhánh ĐOÁN SAI (Flush)
-        @(posedge clk);
+        @(negedge clk);
         ex_is_branch = 1; mispredict_flush = 1;
 
         // Chu kỳ 4: Lệnh nhánh nhưng đang bị STALL (không được đếm trùng)
-        @(posedge clk);
+        @(negedge clk);
         ex_is_branch = 1; stall_ex = 1; mispredict_flush = 0;
 
         // Chu kỳ 5: Hết stall, lệnh nhánh ĐOÁN ĐÚNG
-        @(posedge clk);
+        @(negedge clk);
         ex_is_branch = 1; stall_ex = 0; mispredict_flush = 0;
 
         // Chu kỳ 6: Kết thúc chương trình (halt = 1)
-        @(posedge clk);
-        ex_is_branch = 0; halt = 1;
+        @(negedge clk);
+        halt = 1; mispredict_flush = 1;
 
-        #20;
-        $display("=== KET QUA MO PHONG PERF_COUNTER ===");
-        $display("Tong chu ky (total_cycles)    = %d", total_cycles);
-        $display("Tong lenh nhanh (branches)    = %d (Ky vong: 3)", total_branches);
-        $display("So lan doan dung (correct)    = %d (Ky vong: 2)", correct_preds);
-        $display("So lan flush (flushes)        = %d (Ky vong: 1)", total_flushes);
+        repeat (2) @(negedge clk);
+        if (total_cycles !== 5 || total_branches !== 3 || correct_preds !== 2 || total_flushes !== 1)
+            $fatal(1, "cycles=%0d branches=%0d correct=%0d flushes=%0d",
+                   total_cycles, total_branches, correct_preds, total_flushes);
+        $display("ALL PASS: 5 cycles, 3 branches, 2 correct, 1 flush");
         $finish;
     end
 endmodule

@@ -10,7 +10,7 @@
 // -DGHR_SPEC build: adds a speculative GHR updated at IF with the predicted outcome.
 //   On a mispredict, rollback restores it from the committed GHR:
 //       ghr_spec <= {ghr_commit[4:0], actual_taken}
-//   Needs 3 extra ports (spec_en, spec_taken, rollback); bp_top must connect them.
+//   bp_top supplies spec_en for an accepted IF branch and rollback on an EX flush.
 module ghr_gshare (
     input  wire        clk,
     input  wire        rst_n,         // Async reset, active low

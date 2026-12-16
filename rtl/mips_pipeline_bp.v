@@ -8,7 +8,7 @@ module mips_pipeline_bp #(
     input  wire        clk,
     input  wire        rst_n,
     output wire        halt,            // 1 khi lệnh syscall tới tầng WB
-    output wire [31:0] reg_s0_out,      // Xuất thanh ghi $s0 để kiểm tra kết quả (kỳ vọng = 12)
+    output wire [31:0] reg_s0_out,      // Xuất thanh ghi $s0 để kiểm tra kết quả
     output wire [31:0] total_cycles,
     output wire [31:0] total_branches,
     output wire [31:0] total_flushes,
@@ -28,6 +28,8 @@ module mips_pipeline_bp #(
     wire        mispredict_flush;
     wire [31:0] recover_pc;
     wire        stall_if, stall_id, flush_id_ex;
+    wire        draining_halt;
+    wire        fetch_enable = !stall_if && !draining_halt;
 
     // Bộ nhớ lệnh (64 từ 32-bit)
     // Khởi tạo toàn bộ về 0 (nop) để vùng sau chương trình không chứa X.
@@ -46,7 +48,7 @@ module mips_pipeline_bp #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)
             if_pc <= 32'd0;
-        else if (!halt && (!stall_if || mispredict_flush))
+        else if (mispredict_flush || fetch_enable)
             if_pc <= next_pc;
     end
 
@@ -61,12 +63,12 @@ module mips_pipeline_bp #(
             id_instr       <= 32'd0;
             id_pred_taken  <= 1'b0;
             id_pred_target <= 32'd0;
-        end else if (mispredict_flush) begin
+        end else if (mispredict_flush || draining_halt) begin
             id_pc          <= 32'd0;
             id_instr       <= 32'd0;
             id_pred_taken  <= 1'b0;
             id_pred_target <= 32'd0;
-        end else if (!stall_id && !halt) begin
+        end else if (!stall_id) begin
             id_pc          <= if_pc;
             id_instr       <= if_instr;
             id_pred_taken  <= pred_taken;
@@ -80,7 +82,9 @@ module mips_pipeline_bp #(
     wire [4:0]  id_rt      = id_instr[20:16];
     wire [4:0]  id_rd      = id_instr[15:11];
     wire [5:0]  id_funct   = id_instr[5:0];
-    wire [31:0] id_imm_ext = {{16{id_instr[15]}}, id_instr[15:0]};
+    wire [31:0] id_imm_ext = (id_op == 6'b001100)
+                           ? {16'd0, id_instr[15:0]}
+                           : {{16{id_instr[15]}}, id_instr[15:0]};
 
     reg        id_reg_write, id_mem_to_reg, id_mem_write, id_mem_read;
     reg        id_alu_src, id_reg_dst, id_beq, id_bne;
@@ -94,17 +98,15 @@ module mips_pipeline_bp #(
         id_alu_src = 0; id_reg_dst = 0; id_beq = 0; id_bne = 0; id_alu_ctrl = 3'b010;
         case (id_op)
             6'b000000: begin // R-type
-                if (id_instr != 32'd0 && !id_halt) begin
-                    id_reg_write = 1; id_reg_dst = 1;
-                    case (id_funct)
-                        6'b100000: id_alu_ctrl = 3'b010; // add
-                        6'b100010: id_alu_ctrl = 3'b110; // sub
-                        6'b100100: id_alu_ctrl = 3'b000; // and
-                        6'b100101: id_alu_ctrl = 3'b001; // or
-                        6'b101010: id_alu_ctrl = 3'b111; // slt
-                        default:   id_alu_ctrl = 3'b010;
-                    endcase
-                end
+                id_reg_write = 1; id_reg_dst = 1;
+                case (id_funct)
+                    6'b100000: id_alu_ctrl = 3'b010; // add
+                    6'b100010: id_alu_ctrl = 3'b110; // sub
+                    6'b100100: id_alu_ctrl = 3'b000; // and
+                    6'b100101: id_alu_ctrl = 3'b001; // or
+                    6'b101010: id_alu_ctrl = 3'b111; // slt
+                    default:   id_reg_write = 0;     // nop, syscall, funct ngoài tập lệnh
+                endcase
             end
             6'b001000: begin // addi
                 id_reg_write = 1; id_alu_src = 1; id_alu_ctrl = 3'b010;
@@ -156,9 +158,11 @@ module mips_pipeline_bp #(
     reg        ex_alu_src, ex_reg_dst, ex_beq, ex_bne, ex_pred_taken, ex_halt;
     reg [2:0]  ex_alu_ctrl;
 
-    // Load-use hazard. Bỏ qua $zero vì $zero luôn bằng 0, không cần chờ.
+    // Chỉ R-type được hỗ trợ, store và nhánh đọc rt. Các lệnh tức thời và load ghi rt.
+    wire id_reads_rt = (id_reg_write && id_reg_dst) || id_mem_write || id_beq || id_bne;
+    wire id_reads_rs = id_reg_write || id_reads_rt;
     assign stall_if    = ex_mem_read && (ex_rt != 5'd0) &&
-                         ((ex_rt == id_rs) || (ex_rt == id_rt));
+                         ((id_reads_rs && (ex_rt == id_rs)) || (id_reads_rt && (ex_rt == id_rt)));
     assign stall_id    = stall_if;
     assign flush_id_ex = stall_if;
 
@@ -193,6 +197,10 @@ module mips_pipeline_bp #(
     reg  [4:0]  mem_write_reg;
     reg         mem_reg_write, mem_mem_to_reg, mem_mem_write, mem_halt;
 
+    // Cho syscall và các lệnh cũ hơn đi tới WB. Nếu syscall nằm sai đường,
+    // nhánh ở EX vẫn phục hồi PC và xóa syscall khỏi ID tại cùng cạnh xung.
+    assign draining_halt = id_halt || ex_halt || mem_halt || halt;
+
     wire [1:0] fwd_a = (mem_reg_write && (mem_write_reg != 0) && (mem_write_reg == ex_rs)) ? 2'b10 :
                        (wb_reg_write  && (wb_write_reg  != 0) && (wb_write_reg  == ex_rs)) ? 2'b01 : 2'b00;
     wire [1:0] fwd_b = (mem_reg_write && (mem_write_reg != 0) && (mem_write_reg == ex_rt)) ? 2'b10 :
@@ -223,11 +231,18 @@ module mips_pipeline_bp #(
     wire [4:0]  ex_write_reg     = ex_reg_dst ? ex_rd : ex_rt;
 
     // Kết nối khối Branch Predictor (bp_top của Thành viên B, C, D, E)
+`ifdef GHR_SPEC
+    wire if_is_branch = (if_instr[31:26] == 6'b000100) || (if_instr[31:26] == 6'b000101);
+`endif
     bp_top u_bp_top (
         .clk              (clk),
         .rst_n            (rst_n),
         .if_pc            (if_pc),
         .stall_if         (stall_if),
+`ifdef GHR_SPEC
+        .if_branch_accepted(if_is_branch && fetch_enable && !mispredict_flush),
+        .if_pred_taken    (pred_taken),
+`endif
         .pred_taken       (bp_pred_taken),
         .pred_target_pc   (bp_pred_target),
         .ex_is_branch     (ex_is_branch),

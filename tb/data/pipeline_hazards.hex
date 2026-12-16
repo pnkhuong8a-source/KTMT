@@ -1,0 +1,31 @@
+2008ffff  // addi $t0, $zero, -1
+31108001  // andi $s0, $t0, 0x8001
+ac100000  // sw   $s0, 0($zero)
+
+8c090000  // lw   $t1, 0($zero)
+20090007  // addi $t1, $zero, 7       (overwrites rt)
+8c0a0000  // lw   $t2, 0($zero)
+312a0003  // andi $t2, $t1, 3         (overwrites rt)
+
+8c0d0000  // lw   $t5, 0($zero)
+ac0d0004  // sw   $t5, 4($zero)       (stall for store data)
+200e0004  // addi $t6, $zero, 4
+ac0e0008  // sw   $t6, 8($zero)
+8c0f0008  // lw   $t7, 8($zero)
+8df10000  // lw   $s1, 0($t7)         (stall for base address)
+12300002  // beq  $s1, $s0, live      (stall for rs, taken)
+0000000c  // syscall                   (wrong path)
+ac000000  // sw   $zero, 0($zero)     (wrong path)
+
+8c0b0000  // live: lw $t3, 0($zero)
+8c0b0000  // lw   $t3, 0($zero)       (overwrites rt)
+014b6020  // add  $t4, $t2, $t3       (stall for rt)
+158c0001  // bne  $t4, $t4, +1        (held at IF during stall, not taken)
+8c000000  // lw   $zero, 0($zero)
+20120009  // addi $s2, $zero, 9
+01129026  // xor  $s2, $t0, $s2       (unsupported funct)
+0000000c  // syscall
+1000ffff  // beq  $zero, $zero, .     (must not count or train)
+ac000004  // sw   $zero, 4($zero)
+20100000  // addi $s0, $zero, 0
+@3f 00000000
