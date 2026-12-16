@@ -201,6 +201,9 @@ module mips_pipeline_bp #(
         .clk              (clk),
         .rst_n            (rst_n),
         .if_pc            (if_pc),
+    `ifdef BP_STALL
+        .stall_if         (stall_if),
+    `endif
         .pred_taken       (bp_pred_taken),
         .pred_target_pc   (bp_pred_target),
         .ex_is_branch     (ex_is_branch),
