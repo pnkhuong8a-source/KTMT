@@ -6,9 +6,9 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 
 | Thư mục | Nội dung |
 | :--- | :--- |
-| `rtl/` | Mã thiết kế tổng hợp được: `mips_pipeline_bp.v`, `bp_top.v`, `bp_controller.v`, `ghr_gshare.v`, `pht_2bit.v`, `btb_cache.v`, `perf_counter.v` |
-| `tb/`  | 5 testbench cho các khối và 2 testbench CPU. `tb_mips_bp.v` so sánh hiệu năng trên 3 chương trình. `tb_pipeline_hazards.v` chạy chương trình hồi quy trong `tb/data/`. |
-| `scripts/` | `test.py` biên dịch và chạy các testbench bằng Icarus Verilog |
+| `rtl/` | Mã thiết kế (chưa kiểm tra bằng công cụ tổng hợp): `mips_pipeline_bp.v`, `bp_top.v`, `bp_controller.v`, `ghr_gshare.v`, `pht_2bit.v`, `btb_cache.v`, `perf_counter.v` |
+| `tb/`  | 6 testbench cho các khối (gồm `tb_bp_controller.v`) và 2 testbench CPU. `rand_compare.v` dùng cho kiểm thử ngẫu nhiên. `tb_mips_bp.v` so sánh hiệu năng trên 3 chương trình. `tb_pipeline_hazards.v` chạy chương trình hồi quy trong `tb/data/`. |
+| `scripts/` | `test.py` chạy các testbench. `random_test.py` sinh chương trình ngẫu nhiên và so RTL với mô hình tham chiếu Python. `benchmark.py` in bảng so sánh 5 bộ dự đoán |
 | `sw/`  | Chương trình kiểm thử: `test_program.asm` ↔ `imem.hex`, `test_loaduse.asm` ↔ `imem_loaduse.hex`, `test_long.asm` ↔ `imem_long.hex` |
 | `sim/` | Thư mục chứa file `.vvp`, `.vcd` sinh ra khi chạy (đã bỏ qua trong `.gitignore`) |
 | `docs/`| Tài liệu phân công, ảnh dạng sóng |
@@ -18,10 +18,14 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 - **Pipeline 5 tầng** IF – ID – EX – MEM – WB. Lệnh hỗ trợ: `add, sub, and, or, slt, addi, andi, lw, sw, beq, bne, syscall`.
 - `andi` mở rộng hằng 16 bit bằng số 0. Bộ giải mã bỏ qua các mã hàm R-type ngoài tập lệnh trên.
 - Bộ nhớ lệnh và bộ nhớ dữ liệu mỗi loại 64 từ, đánh địa chỉ bằng `PC[7:2]` / `addr[7:2]`. Bộ nhớ dữ liệu khởi tạo bằng 0.
-- Khi `syscall` (`0x0000000C`) tới ID, CPU ngừng nhận lệnh mới. Các lệnh cũ hơn hoàn tất và `halt` lên 1 khi `syscall` tới WB. Nếu nhánh ở EX phát hiện đoán sai, nó hủy cả `syscall` trên đường sai và CPU tiếp tục từ `recover_pc`.
+- CPU dừng ở mọi `syscall`, không đọc `$v0`. Khi `syscall` (`0x0000000C`) tới ID, CPU ngừng nhận lệnh mới. Các lệnh cũ hơn hoàn tất và `halt` lên 1 khi `syscall` tới WB. Nếu nhánh ở EX phát hiện đoán sai, nó hủy cả `syscall` trên đường sai và CPU tiếp tục từ `recover_pc`.
 - Chỉ số Gshare bằng `PC[7:2] XOR GHR`. GHR mặc định lưu 6 kết quả nhánh đã xác nhận tại EX. Mỗi nhánh được nhận từ IF vào ID dịch lịch sử một lần. Khi flush, GHR khôi phục từ lịch sử đã xác nhận và kết quả thực của nhánh ở EX.
 - **PHT:** 64 mục, bộ đếm bão hòa 2 bit, reset về `01` (weakly not taken). Có bypass đọc–ghi cùng chu kỳ.
-- **BTB:** ánh xạ trực tiếp 64 mục, chỉ số `PC[7:2]`, tag `PC[31:8]` (24 bit). Có bypass đọc–ghi cùng chu kỳ.
+- **BTB:** ánh xạ trực tiếp 64 mục, chỉ số `PC[7:2]`, tag `PC[31:8]` (24 bit). Có bypass đọc–ghi cùng chu kỳ. Chỉ bit valid được reset.
+  Lưu ý phạm vi: bộ nhớ lệnh chỉ có 64 từ nên `PC[31:8]` luôn bằng 0 và tag chưa phân biệt được gì
+  khi chạy cả CPU. Đích của `beq`/`bne` cố định theo PC, nên nhánh "đúng hướng, sai đích" (`wrong_target`)
+  không xảy ra. Hai cơ chế này được giữ để BTB đúng khi mở rộng bộ nhớ lệnh hoặc thêm lệnh nhảy gián tiếp
+  (`jr`), và đã được kiểm thử ở mức khối (`tb_btb_cache`, `tb_bp_top`, `tb_bp_controller`).
 - **Quy tắc dự đoán:** `pred_taken = PHT dự đoán Taken AND BTB hit`. BTB miss thì đi tiếp `PC + 4`.
 - **Phân giải nhánh tại EX:** đoán sai (sai hướng hoặc sai đích) thì flush 2 lệnh (IF/ID, ID/EX), nạp `recover_pc`. Phạt 2 chu kỳ.
 
@@ -29,9 +33,10 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 
 | Tham số | Mặc định | Ý nghĩa |
 | :--- | :---: | :--- |
-| `ENABLE_BP` | 1 | 1: bật Gshare + BTB. 0: luôn đoán không nhảy (Always Not Taken, ANT) |
+| `ENABLE_BP` | 1 | 1: bật Gshare + BTB. 0: luôn đoán không nhảy (Always Not Taken, ANT). 2: dự đoán tĩnh BTFN (nhánh nhảy lùi đoán Taken) |
 | `IMEM_FILE` | `"sw/imem.hex"` | Chương trình nạp vào bộ nhớ lệnh |
 | `GHR_SPEC` | 0 | 1: thêm GHR suy đoán, cập nhật ngay tại IF bằng hướng dự đoán, rollback khi đoán sai |
+| `HIST_LEN` | 6 | Số bit lịch sử (1..6) đem XOR với PC |
 | `USE_GSHARE` | 1 | 1: Gshare (`PC XOR GHR`). 0: bimodal (PHT chỉ dùng `PC[7:2]`), dùng làm đối chứng |
 
 Các tham số được truyền xuống `bp_top` và `ghr_gshare`. Cổng của các module không đổi theo cấu hình, nên mọi công cụ mô phỏng (Icarus, ModelSim, Vivado) đều biên dịch giống nhau.
@@ -84,22 +89,64 @@ Chỉ cột Gshare thay đổi. Cột ANT và bimodal giống chế độ mặc 
 | Số lần flush | 12 | 5 | 23 |
 | Tỷ lệ đoán đúng | 55,6 % | 54,5 % | **86,5 %** |
 
+### So sánh 5 bộ dự đoán (`python scripts/benchmark.py`)
+
+Mỗi ô ghi: tỷ lệ đoán đúng / CPI. Mọi chương trình đều được so với mô hình tham chiếu Python trước khi in. Bubble sort dùng 16 phần tử (255 nhánh) với 3 bộ dữ liệu.
+
+**GHR 6 bit (`HIST_LEN = 6`, mặc định):**
+
+| Chương trình | Nhánh | ANT | Gshare | Gshare + spec | Bimodal | BTFN |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| P1 test_program | 27 | 37,0 % / 1,536 | 48,1 % / 1,449 | 55,6 % / 1,391 | 33,3 % / 1,565 | 63,0 % / 1,333 |
+| P2 test_loaduse | 11 | 45,5 % / 1,553 | 54,5 % / 1,500 | 54,5 % / 1,500 | 81,8 % / 1,342 | 90,9 % / 1,289 |
+| P3 test_long | 170 | 30,0 % / 1,609 | 84,7 % / 1,139 | 86,5 % / 1,124 | 45,3 % / 1,477 | 70,0 % / 1,265 |
+| Bubble ngẫu nhiên | 255 | 18,8 % / 1,538 | 74,1 % / 1,255 | 74,1 % / 1,255 | **78,8 %** / 1,231 | 59,2 % / 1,331 |
+| Bubble đã sắp xếp | 255 | 6,3 % / 1,643 | 87,8 % / 1,198 | 87,8 % / 1,198 | **92,5 %** / 1,172 | 46,7 % / 1,422 |
+| Bubble đảo ngược | 255 | 53,3 % / 1,307 | 92,2 % / 1,139 | 92,2 % / 1,139 | 92,9 % / 1,135 | **93,7 %** / 1,132 |
+
+**Thí nghiệm độ dài lịch sử** (`python scripts/benchmark.py --hist 2`):
+
+| Chương trình | Gshare 6 bit | Gshare 2 bit | Bimodal |
+| :--- | ---: | ---: | ---: |
+| P3 test_long | 84,7 % | **89,4 %** (spec 90,0 %) | 45,3 % |
+| Bubble ngẫu nhiên | 74,1 % | 77,3 % | 78,8 % |
+| Bubble đã sắp xếp | 87,8 % | 91,4 % | 92,5 % |
+| Bubble đảo ngược | 92,2 % | 92,5 % | 92,9 % |
+
 ### Nhận xét
 
-- Hai chương trình P1, P2 quá ngắn nên bộ dự đoán chưa kịp học. Với P3, Gshare đoán đúng 84,7 % (86,5 % khi bật GHR suy đoán) và giảm CPI từ 1,609 xuống 1,139, tức chạy nhanh hơn khoảng 29 % so với ANT.
-- So với bimodal (45,3 %), Gshare tốt hơn rõ rệt vì nhánh `beq` trong vòng lặp trong đổi hướng xen kẽ chẵn/lẻ. Bộ đếm 2 bit chỉ theo PC không học được mẫu này, còn Gshare phân biệt được nhờ lịch sử toàn cục.
-- Ở P2, bimodal lại đoán đúng nhiều hơn (9/11 so với 6/11). Chương trình quá ngắn nên Gshare chưa kịp tích đủ lịch sử, và mỗi mẫu GHR mới lại rơi vào một dòng PHT chưa được huấn luyện.
+- **Không có bộ dự đoán nào thắng ở mọi chương trình.** Gshare thắng rõ ở P3, nơi nhánh `beq` đổi hướng
+  xen kẽ (chẵn/lẻ): bimodal đoán sai mọi lần vì bộ đếm dao động 01 ↔ 10. Trên bubble sort, các nhánh chủ yếu
+  thiên về một hướng, nên bimodal nhỉnh hơn Gshare 0,7–4,7 điểm %.
+- **BTFN là baseline tĩnh cần so.** BTFN đạt 70 % trên P3, cao hơn bimodal (45,3 %), nhưng chỉ 46,7 % trên
+  bubble sort đã sắp xếp. Bộ dự đoán động thắng BTFN ở 3/4 chương trình dài.
+- **Độ dài lịch sử phải cân với kích thước PHT.** PHT chỉ có 64 dòng. GHR 6 bit rải một nhánh ra nhiều dòng
+  nên học chậm. Giảm xuống 2 bit, Gshare đạt 89,4 % trên P3 và gần bằng bimodal trên bubble sort.
+- **GHR suy đoán** (`GHR_SPEC = 1`) không kém chế độ mặc định ở mọi chương trình đã thử với lịch sử 2 và 6 bit
+  (riêng với 1 bit thì kém hẳn trên P3: 68,2 % so với 85,3 %). Trong pipeline này, lúc tra cứu chỉ có
+  tối đa 1 nhánh cũ hơn chưa kịp ghi vào GHR (đo được: P3 có 96/170 lần trễ 1 nhánh, bubble sort 0/255 lần),
+  nên lợi ích chỉ thấy rõ ở chương trình có nhánh dày đặc như P3.
+- Trên P3, Gshare giảm số chu kỳ 29,2 % so với ANT (637 → 451), tức **speedup 1,41×**.
+- P1 và P2 chỉ có 27 và 11 nhánh, dùng để kiểm tra chức năng, không dùng để kết luận về hiệu năng.
+
+### Hạn chế và hướng phát triển
+
+- ISA hẹp: chưa có `j`, `jal`, `jr`, `lui`, `ori`, `slti`, `sll`, nên chưa chạy được chương trình MARS thông thường.
+- Chưa có báo cáo tổng hợp (LUT, FF, Fmax). Đường tổ hợp dài nhất dự kiến đi từ thanh ghi WB qua forwarding, ALU,
+  so sánh nhánh, bypass PHT/BTB rồi tới chọn `next_pc`.
 
 ## 6. Chạy mô phỏng
 
-Đưa `iverilog` và `vvp` vào `PATH`. Từ thư mục gốc repo, dùng Python 3 để chạy cả 7 testbench. Mỗi lệnh dưới đây chạy một chế độ GHR và trả mã lỗi nếu biên dịch hoặc kiểm tra thất bại.
+Đưa `iverilog` và `vvp` vào `PATH`. Từ thư mục gốc repo, dùng Python 3 để chạy cả 8 testbench. Mỗi lệnh dưới đây chạy một chế độ GHR và trả mã lỗi nếu biên dịch hoặc kiểm tra thất bại.
 
 ```powershell
 python scripts/test.py          # GHR chỉ ghi lịch sử đã xác nhận (mặc định)
 python scripts/test.py --spec   # GHR suy đoán (GHR_SPEC = 1)
+python scripts/random_test.py   # 200 chương trình ngẫu nhiên, 5 cấu hình so với mô hình Python
+python scripts/benchmark.py     # bảng so sánh 5 bộ dự đoán (thêm --hist 2 để đổi độ dài lịch sử)
 ```
 
-Script chạy lần lượt từng testbench, nên bảng hiệu năng của `tb_mips_bp` nằm giữa output. Kết thúc thành công sẽ in `Passed 7 testbenches`.
+Script chạy lần lượt từng testbench, nên bảng hiệu năng của `tb_mips_bp` nằm giữa output. Kết thúc thành công sẽ in `Passed 8 testbenches`.
 
 Để chạy riêng bài so sánh hiệu năng và xem dạng sóng của lần chạy đó, dùng các lệnh sau. Thêm `-DGHR_SPEC` sau `-Wall` để chạy chế độ suy đoán.
 

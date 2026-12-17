@@ -35,15 +35,19 @@ module btb_cache (
     assign target_pc = !hit       ? 32'd0 :
                        bypass_hit ? update_target : target[lookup_index];
 
+    // Chỉ bit valid cần reset: dòng chưa valid thì tag/target không bao giờ được dùng.
+    // Bỏ reset cho tag/target giúp công cụ tổng hợp dùng LUTRAM thay vì hàng nghìn flip-flop.
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (i = 0; i < 64; i = i + 1) begin
-                valid[i]  <= 1'b0;
-                tag[i]    <= 24'd0;
-                target[i] <= 32'd0;
-            end
+            for (i = 0; i < 64; i = i + 1)
+                valid[i] <= 1'b0;
         end else if (update_en) begin
-            valid[write_index]  <= 1'b1;
+            valid[write_index] <= 1'b1;
+        end
+    end
+
+    always @(posedge clk) begin
+        if (update_en) begin
             tag[write_index]    <= write_tag;
             target[write_index] <= update_target; // Overwrites any entry with a different tag
         end

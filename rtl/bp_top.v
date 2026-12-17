@@ -3,7 +3,8 @@
 
 module bp_top #(
     parameter GHR_SPEC   = 0,           // 1: GHR suy đoán + rollback
-    parameter USE_GSHARE = 1            // 0: bimodal, để so sánh với Gshare
+    parameter USE_GSHARE = 1,           // 0: bimodal, để so sánh với Gshare
+    parameter HIST_LEN   = 6            // Số bit lịch sử dùng trong phép XOR
 )(
     input  wire        clk,
     input  wire        rst_n,           // Reset bất đồng bộ, tích cực thấp
@@ -29,7 +30,7 @@ module bp_top #(
     wire [31:0] btb_target;
 
     // 1. Mặc định chỉ ghi lịch sử đã xác nhận. GHR_SPEC ghi thêm dự đoán tại IF.
-        ghr_gshare #(.GHR_SPEC(GHR_SPEC), .USE_GSHARE(USE_GSHARE)) u_ghr (
+    ghr_gshare #(.GHR_SPEC(GHR_SPEC), .USE_GSHARE(USE_GSHARE), .HIST_LEN(HIST_LEN)) u_ghr (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc), .lookup_index(lookup_index),
         .spec_en(if_branch_accepted), .spec_taken(if_pred_taken), .rollback(mispredict_flush),
         .update_en(resolve), .actual_taken(ex_actual_taken)

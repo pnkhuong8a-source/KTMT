@@ -2,10 +2,11 @@
 `default_nettype none
 
 module mips_pipeline_bp #(
-    parameter ENABLE_BP = 1,            // 1: Bật Gshare + BTB | 0: Tắt BP (Always Not Taken)
-        parameter IMEM_FILE = "sw/imem.hex", // Đường dẫn tính từ thư mục gốc repo (nơi chạy vvp)
+    parameter ENABLE_BP = 1,            // 1: Gshare + BTB | 0: Always Not Taken | 2: tĩnh BTFN
+    parameter IMEM_FILE = "sw/imem.hex", // Đường dẫn tính từ thư mục gốc repo (nơi chạy vvp)
     parameter GHR_SPEC   = 0,           // 1: GHR suy đoán tại IF + rollback khi flush
-    parameter USE_GSHARE = 1            // 1: Gshare | 0: bimodal (để so sánh)
+    parameter USE_GSHARE = 1,           // 1: Gshare | 0: bimodal (để so sánh)
+    parameter HIST_LEN   = 6            // Số bit lịch sử Gshare (1..6)
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -25,8 +26,6 @@ module mips_pipeline_bp #(
 
     wire        bp_pred_taken;
     wire [31:0] bp_pred_target;
-    wire        pred_taken     = (ENABLE_BP == 1) ? bp_pred_taken  : 1'b0;
-    wire [31:0] pred_target_pc = (ENABLE_BP == 1) ? bp_pred_target : 32'd0;
 
     wire        mispredict_flush;
     wire [31:0] recover_pc;
@@ -43,6 +42,16 @@ module mips_pipeline_bp #(
         $readmemh(IMEM_FILE, imem);
     end
     wire [31:0] if_instr = imem[if_pc[7:2]];
+
+    // ENABLE_BP = 2: dự đoán tĩnh BTFN (Backward Taken, Forward Not taken).
+    // Giải mã sơ bộ tại IF: nhánh nhảy lùi (offset âm) thì đoán Taken.
+    wire        if_is_branch   = (if_instr[31:26] == 6'b000100) || (if_instr[31:26] == 6'b000101);
+    wire        btfn_taken     = if_is_branch && if_instr[15];
+    wire [31:0] btfn_target    = pc_plus_4 + {{14{if_instr[15]}}, if_instr[15:0], 2'b00};
+    wire        pred_taken     = (ENABLE_BP == 1) ? bp_pred_taken  :
+                                 (ENABLE_BP == 2) ? btfn_taken     : 1'b0;
+    wire [31:0] pred_target_pc = (ENABLE_BP == 1) ? bp_pred_target :
+                                 (ENABLE_BP == 2) ? btfn_target    : 32'd0;
 
     assign next_pc = mispredict_flush ? recover_pc :
                      pred_taken       ? pred_target_pc :
@@ -204,6 +213,7 @@ module mips_pipeline_bp #(
     end
 
     // ================= 3. TẦNG EX (EXECUTE & BRANCH RESOLUTION) =================
+    // mem_pc, wb_pc chỉ dùng để quan sát trên GTKWave (lệnh nào đang ở MEM/WB), không ảnh hưởng logic.
     reg  [31:0] mem_alu_out, mem_write_data, mem_pc;
     reg  [4:0]  mem_write_reg;
     reg         mem_reg_write, mem_mem_to_reg, mem_mem_write, mem_halt;
@@ -242,9 +252,8 @@ module mips_pipeline_bp #(
     wire [31:0] ex_actual_target = (ex_pc + 32'd4) + (ex_imm_ext << 2);
     wire [4:0]  ex_write_reg     = ex_reg_dst ? ex_rd : ex_rt;
 
-    // Kết nối khối Branch Predictor (bp_top của Thành viên B, C, D, E)
-    wire if_is_branch = (if_instr[31:26] == 6'b000100) || (if_instr[31:26] == 6'b000101);
-    bp_top #(.GHR_SPEC(GHR_SPEC), .USE_GSHARE(USE_GSHARE)) u_bp_top (
+    // Kết nối khối Branch Predictor (bp_top của Thành viên 2, ghép GHR, PHT, BTB của Thành viên 3, 5, 4)
+    bp_top #(.GHR_SPEC(GHR_SPEC), .USE_GSHARE(USE_GSHARE), .HIST_LEN(HIST_LEN)) u_bp_top (
         .clk              (clk),
         .rst_n            (rst_n),
         .if_pc            (if_pc),
@@ -278,7 +287,7 @@ module mips_pipeline_bp #(
         end
     end
 
-        reg [31:0] dmem [0:63];
+    reg [31:0] dmem [0:63];
     integer m;
     initial for (m = 0; m < 64; m = m + 1) dmem[m] = 32'd0; // Tránh đọc ra X khi lw trước sw
     always @(posedge clk) begin

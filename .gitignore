@@ -3,3 +3,4 @@
 *.vcd
 sim/*
 !sim/.gitkeep
+__pycache__/

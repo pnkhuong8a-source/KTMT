@@ -13,7 +13,8 @@
 //   bp_top supplies spec_en for an accepted IF branch and rollback on an EX flush.
 module ghr_gshare #(
     parameter GHR_SPEC   = 0,         // 1: dùng thêm GHR suy đoán (cập nhật tại IF)
-    parameter USE_GSHARE = 1          // 1: Gshare (PC XOR GHR) | 0: bimodal (chỉ PC)
+    parameter USE_GSHARE = 1,         // 1: Gshare (PC XOR GHR) | 0: bimodal (chỉ PC)
+    parameter HIST_LEN   = 6          // Số bit lịch sử đem XOR với PC (1..6)
 )(
     input  wire        clk,
     input  wire        rst_n,         // Async reset, active low
@@ -29,7 +30,8 @@ module ghr_gshare #(
     reg [5:0] ghr_spec;               // Speculative history (chỉ dùng khi GHR_SPEC=1)
     wire [5:0] ghr_used = GHR_SPEC ? ghr_spec : ghr_commit;
 
-    assign lookup_index = USE_GSHARE ? (if_pc[7:2] ^ ghr_used) : if_pc[7:2];
+    wire [5:0] hist_mask = (6'b111111 >> (6 - HIST_LEN)); // giữ HIST_LEN bit mới nhất
+    assign lookup_index = USE_GSHARE ? (if_pc[7:2] ^ (ghr_used & hist_mask)) : if_pc[7:2];
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n)

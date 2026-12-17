@@ -20,5 +20,5 @@ LOOP:
     beq  $zero, $zero, LOOP     # 0x20: 1000FFFA | Nhay vo dieu kien ve LOOP
 
 DONE:
-    addi $v0, $zero, 10         # 0x24: 2002000A | $v0 = 10 (dich vu exit cua MARS)
+    addi $v0, $zero, 10         # 0x24: 2002000A | $v0 = 10: giu cho tuong thich MARS; CPU nay dung o moi syscall, khong xet $v0
     syscall                     # 0x28: 0000000C | Ket thuc chuong trinh
