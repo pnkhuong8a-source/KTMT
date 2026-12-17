@@ -16,7 +16,9 @@ module mips_pipeline_bp #(
     output wire [31:0] total_branches,
     output wire [31:0] total_flushes,
     output wire [31:0] correct_preds,
-    output wire [31:0] total_instrs     // Số lệnh hoàn tất (tới WB), dùng để tính CPI
+    output wire [31:0] total_instrs,    // Số lệnh hoàn tất (tới WB), dùng để tính CPI
+    output wire [31:0] total_uncond,    // Số nhảy vô điều kiện (beq $zero, $zero) trong total_branches
+    output wire [31:0] uncond_flushes   // Số lần đoán sai trên các nhảy vô điều kiện đó
 );
 
     // ================= 1. TẦNG IF (INSTRUCTION FETCH) =================
@@ -26,6 +28,7 @@ module mips_pipeline_bp #(
 
     wire        bp_pred_taken;
     wire [31:0] bp_pred_target;
+    wire [5:0]  bp_lookup_index;        // Chỉ số PHT tính tại IF
 
     wire        mispredict_flush;
     wire [31:0] recover_pc;
@@ -69,7 +72,11 @@ module mips_pipeline_bp #(
     reg        id_pred_taken;
     reg        id_valid;                // 1: lệnh thật, 0: bubble do reset/flush
 
+    reg [5:0]  id_pht_idx;              // Chỉ số PHT đi cùng lệnh, dùng khi nhánh tới EX
+
     // rst_n: reset bất đồng bộ. mispredict_flush: xóa đồng bộ tại cạnh lên clk.
+    // Khi flush chỉ xóa phần điều khiển (id_instr giải mã ra bit điều khiển, id_pred_taken, id_valid).
+    // id_pc, id_pred_target là dữ liệu, không cần xóa vì lệnh đã thành nop.
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             id_pc          <= 32'd0;
@@ -79,10 +86,8 @@ module mips_pipeline_bp #(
             id_valid       <= 1'b0;
         end else if (mispredict_flush || draining_halt) begin
             id_valid       <= 1'b0;
-            id_pc          <= 32'd0;
             id_instr       <= 32'd0;
             id_pred_taken  <= 1'b0;
-            id_pred_target <= 32'd0;
         end else if (!stall_id) begin
             id_pc          <= if_pc;
             id_instr       <= if_instr;
@@ -90,6 +95,13 @@ module mips_pipeline_bp #(
             id_pred_target <= pred_target_pc;
             id_valid       <= 1'b1;
         end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            id_pht_idx <= 6'd0;
+        else if (!stall_id)
+            id_pht_idx <= bp_lookup_index;
     end
 
     // ================= 2. TẦNG ID (INSTRUCTION DECODE) =================
@@ -153,12 +165,12 @@ module mips_pipeline_bp #(
     wire [4:0]  wb_write_reg;
     wire [31:0] wb_write_data;
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            for (i = 0; i < 32; i = i + 1) regs[i] <= 32'd0;
-        end else if (wb_reg_write && (wb_write_reg != 5'd0) && !halt) begin
+    // Không reset tập thanh ghi (giống bộ nhớ, để công cụ tổng hợp dùng LUTRAM).
+    // Giá trị ban đầu 0 chỉ có trên FPGA (bitstream) và khi mô phỏng.
+    initial for (i = 0; i < 32; i = i + 1) regs[i] = 32'd0;
+    always @(posedge clk) begin
+        if (wb_reg_write && (wb_write_reg != 5'd0) && !halt)
             regs[wb_write_reg] <= wb_write_data;
-        end
     end
 
     wire [31:0] id_rd1 = (id_rs == 5'd0) ? 32'd0 :
@@ -174,6 +186,7 @@ module mips_pipeline_bp #(
     reg        ex_alu_src, ex_reg_dst, ex_beq, ex_bne, ex_pred_taken, ex_halt;
     reg        ex_valid;
     reg [2:0]  ex_alu_ctrl;
+    reg [5:0]  ex_pht_idx;
 
     // Chỉ R-type được hỗ trợ, store và nhánh đọc rt. Các lệnh tức thời và load ghi rt.
     wire id_reads_rt = (id_reg_write && id_reg_dst) || id_mem_write || id_beq || id_bne;
@@ -183,7 +196,9 @@ module mips_pipeline_bp #(
     assign stall_id    = stall_if;
     assign flush_id_ex = stall_if;
 
-    // rst_n: reset bất đồng bộ. Flush/bubble (đoán sai hoặc load-use): xóa đồng bộ.
+    // rst_n: reset bất đồng bộ. Flush/bubble (đoán sai hoặc load-use): xóa đồng bộ
+    // chỉ các bit điều khiển và valid. Thanh ghi dữ liệu (ex_pc, ex_rd1, ex_imm_ext, ...) giữ nguyên
+    // vì bubble không ghi thanh ghi, không ghi bộ nhớ và không phải nhánh.
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ex_pc <= 0; ex_rd1 <= 0; ex_rd2 <= 0; ex_imm_ext <= 0;
@@ -193,11 +208,8 @@ module mips_pipeline_bp #(
             ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0; ex_halt <= 0;
             ex_valid <= 0;
         end else if (mispredict_flush || flush_id_ex) begin
-            ex_pc <= 0; ex_rd1 <= 0; ex_rd2 <= 0; ex_imm_ext <= 0;
-            ex_rs <= 0; ex_rt <= 0; ex_rd <= 0;
             ex_reg_write <= 0; ex_mem_to_reg <= 0; ex_mem_write <= 0; ex_mem_read <= 0;
-            ex_alu_src <= 0; ex_reg_dst <= 0; ex_beq <= 0; ex_bne <= 0;
-            ex_alu_ctrl <= 0; ex_pred_taken <= 0; ex_pred_target <= 0; ex_halt <= 0;
+            ex_beq <= 0; ex_bne <= 0; ex_pred_taken <= 0; ex_halt <= 0;
             ex_valid <= 0;
         end else if (!halt) begin
             ex_pc <= id_pc; ex_rd1 <= id_rd1; ex_rd2 <= id_rd2; ex_imm_ext <= id_imm_ext;
@@ -210,6 +222,13 @@ module mips_pipeline_bp #(
             ex_halt <= id_halt;
             ex_valid <= id_valid;
         end
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n)
+            ex_pht_idx <= 6'd0;
+        else if (!halt)
+            ex_pht_idx <= id_pht_idx;  // Bubble mang chỉ số bất kỳ nhưng không cập nhật PHT
     end
 
     // ================= 3. TẦNG EX (EXECUTE & BRANCH RESOLUTION) =================
@@ -248,6 +267,8 @@ module mips_pipeline_bp #(
 
     wire        ex_alu_zero      = (ex_alu_out == 32'd0);
     wire        ex_is_branch     = ex_beq | ex_bne;
+    // beq $zero, $zero (lệnh b của MARS) luôn nhảy: đếm riêng để tách khỏi nhánh có điều kiện.
+    wire        ex_is_uncond     = ex_beq && (ex_rs == 5'd0) && (ex_rt == 5'd0);
     wire        ex_actual_taken  = (ex_beq & ex_alu_zero) | (ex_bne & ~ex_alu_zero);
     wire [31:0] ex_actual_target = (ex_pc + 32'd4) + (ex_imm_ext << 2);
     wire [4:0]  ex_write_reg     = ex_reg_dst ? ex_rd : ex_rt;
@@ -257,11 +278,12 @@ module mips_pipeline_bp #(
         .clk              (clk),
         .rst_n            (rst_n),
         .if_pc            (if_pc),
-        .stall_if         (stall_if),
         .if_branch_accepted(if_is_branch && fetch_enable && !mispredict_flush),
         .if_pred_taken    (pred_taken),
         .pred_taken       (bp_pred_taken),
         .pred_target_pc   (bp_pred_target),
+        .lookup_index     (bp_lookup_index),
+        .ex_index         (ex_pht_idx),
         .ex_is_branch     (ex_is_branch),
         .ex_pc            (ex_pc),
         .ex_actual_taken  (ex_actual_taken),
@@ -326,13 +348,16 @@ module mips_pipeline_bp #(
         .rst_n            (rst_n),
         .halt             (halt),
         .ex_is_branch     (ex_is_branch),
+        .ex_is_uncond     (ex_is_uncond),
         .retire           (mem_valid),      // Lệnh thật đi từ MEM vào WB ở cạnh này
         .mispredict_flush (mispredict_flush),
         .total_cycles     (total_cycles),
         .total_branches   (total_branches),
         .total_flushes    (total_flushes),
         .correct_preds    (correct_preds),
-        .total_instrs     (total_instrs)
+        .total_instrs     (total_instrs),
+        .total_uncond     (total_uncond),
+        .uncond_flushes   (uncond_flushes)
     );
 
 endmodule

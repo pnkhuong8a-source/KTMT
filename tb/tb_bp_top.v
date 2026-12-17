@@ -11,6 +11,18 @@ module tb_bp_top;
     localparam [31:0] PC = 32'h40, DEST = 32'h80;
     always #5 clk = ~clk; // Chu kỳ 10 ns
     reg stall_if = 0;
+    // Chỉ số PHT được CPU chuyển qua IF/ID, ID/EX. Testbench dựng lại đúng hai thanh ghi đó
+    // (giống id_pht_idx, ex_pht_idx trong mips_pipeline_bp) rồi đưa ex_index vào bp_top.
+    reg [5:0] id_index = 0, ex_index = 0;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            id_index <= 6'd0;
+            ex_index <= 6'd0;
+        end else begin
+            if (!stall_if) id_index <= dut.lookup_index;
+            ex_index <= id_index;
+        end
+    end
     reg [5:0] b_fetch_index;
     reg if_branch_accepted = 0, if_pred_taken = 0;
     `ifdef GHR_SPEC
@@ -20,9 +32,9 @@ module tb_bp_top;
 `endif
     bp_top #(.GHR_SPEC(SPEC)) dut (
         .clk(clk), .rst_n(rst_n), .if_pc(if_pc),
-        .stall_if(stall_if),
         .if_branch_accepted(if_branch_accepted), .if_pred_taken(if_pred_taken),
         .pred_taken(pred_taken), .pred_target_pc(pred_target_pc),
+        .lookup_index(), .ex_index(ex_index),
         .ex_is_branch(ex_is_branch), .ex_pc(ex_pc),
         .ex_actual_taken(ex_actual_taken), .ex_actual_target(ex_actual_target),
         .ex_pred_taken(ex_pred_taken), .ex_pred_target(ex_pred_target),
@@ -75,7 +87,7 @@ module tb_bp_top;
             ex_pc = PC; ex_pred_taken = saved_taken; ex_pred_target = saved_target;
             ex_is_branch = 1; ex_actual_taken = actual; ex_actual_target = target;
             #1;
-            check(dut.ex_index === saved_index, "IF index reaches EX");
+            check(ex_index === saved_index, "IF index reaches EX");
             check(mispredict_flush === ((saved_taken != actual) ||
                   (actual && saved_target != target)), "End-to-end flush");
             if (mispredict_flush)
@@ -103,7 +115,7 @@ module tb_bp_top;
         // Giữ lệnh ở ID khi IF bị dừng một nhịp, rồi cho đi tiếp.
         if_pc = PC; @(negedge clk); if_pc = PC+4; stall_if = 1;
         @(negedge clk); stall_if = 0;
-        @(negedge clk); check(dut.ex_index === 6'h10, "Stall preserves ID index");
+        @(negedge clk); check(ex_index === 6'h10, "Stall preserves ID index");
         // Sau 6 lần Taken, GHR = 111111. Lần thứ 7 huấn luyện dòng ổn định.
         for (k = 0; k < 7; k = k + 1) branch(1, DEST);
         check(pred_taken && pred_target_pc === DEST, "Warm predictor: Taken and BTB hit");
@@ -133,7 +145,7 @@ module tb_bp_top;
         ex_pred_target = DEST; ex_actual_target = DEST;
         @(negedge clk); ex_pc = DEST; ex_pred_taken = 0; ex_actual_taken = 1;
         ex_actual_target = 32'hc0; if_pc = DEST; #1;
-        check(dut.ex_index === b_fetch_index && dut.lookup_index != b_fetch_index,
+        check(ex_index === b_fetch_index && dut.lookup_index != b_fetch_index,
               "Consecutive branches: use captured index, not current GHR");
         @(negedge clk); ex_is_branch = 0;
         // Sau hai nhánh Taken, GHR = 3. Đọc lại đúng dòng B đã huấn luyện.

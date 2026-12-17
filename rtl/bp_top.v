@@ -9,11 +9,12 @@ module bp_top #(
     input  wire        clk,
     input  wire        rst_n,           // Reset bất đồng bộ, tích cực thấp
     input  wire [31:0] if_pc,           // PC đang được đọc tại IF
-    input  wire        stall_if,        // Load-use stall: giữ IF/ID, chèn bubble vào EX
     input  wire        if_branch_accepted, // IF chuyển beq/bne vào ID (chỉ dùng khi GHR_SPEC=1)
     input  wire        if_pred_taken,      // Hướng CPU thực sự chọn (kể cả ENABLE_BP=0)
     output wire        pred_taken,      // Chỉ nhảy khi có cả hướng và đích
     output wire [31:0] pred_target_pc,  // Chỉ có ý nghĩa khi pred_taken = 1
+    output wire [5:0]  lookup_index,    // Chỉ số PHT tại IF, CPU chuyển nó qua IF/ID và ID/EX
+    input  wire [5:0]  ex_index,        // Chỉ số PHT của nhánh đang ở EX (từ thanh ghi ID/EX của CPU)
     input  wire        ex_is_branch,    // EX đang giải quyết beq/bne
     input  wire [31:0] ex_pc,
     input  wire        ex_actual_taken,
@@ -24,8 +25,6 @@ module bp_top #(
     output wire [31:0] recover_pc
 );
     wire resolve = ex_is_branch;      // ex_is_branch đã về 0 khi reset (thanh ghi ID/EX)
-    wire [5:0] lookup_index;
-    reg  [5:0] id_index, ex_index;
     wire pht_taken, btb_hit;
     wire [31:0] btb_target;
 
@@ -36,27 +35,13 @@ module bp_top #(
         .update_en(resolve), .actual_taken(ex_actual_taken)
     );
 
-    // 2. Chụp chỉ số Gshare ở IF rồi chuyển qua đúng hai thanh ghi như CPU.
+    // 2. Chỉ số Gshare chụp ở IF được CPU chuyển qua thanh ghi IF/ID, ID/EX
+    // (id_pht_idx, ex_pht_idx) cùng với lệnh, nên luôn khớp với stall và flush.
     // Nhánh trước có thể đổi GHR khi nhánh sau đang ở ID. Tính lại chỉ số
     // bằng GHR mới tại EX sẽ làm cập nhật nhầm bộ đếm của nhánh sau.
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin                 // Reset bất đồng bộ: chỉ rst_n
-            id_index <= 6'd0;
-            ex_index <= 6'd0;
-        end else if (mispredict_flush) begin // Flush đồng bộ: chỉ xét tại cạnh lên clk
-            id_index <= 6'd0;
-            ex_index <= 6'd0;
-        end else if (stall_if) begin
-            // id_index giữ nguyên. Bubble không được cập nhật PHT vì ex_is_branch=0.
-            ex_index <= 6'd0;
-        end else begin
-            id_index <= lookup_index;
-            ex_index <= id_index;
-        end
-    end
 
     // 3. Dù đoán sai vẫn phải học kết quả thực.
-    // Tại cạnh flush, PHT nhận ex_index cũ trước khi thanh ghi bị xóa.
+    // Tại cạnh flush, PHT vẫn học bằng ex_index của nhánh đang ở EX.
     pht_2bit u_pht (
         .clk(clk), .rst_n(rst_n), .lookup_index(lookup_index),
         .pred_taken(pht_taken), .update_en(resolve),

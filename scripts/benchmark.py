@@ -74,8 +74,11 @@ def main():
         ("Bubble dao nguoc", bubble_sort(sorted(data, reverse=True))),
     ]
 
-    print(f"Gshare dung {args.hist} bit lich su. O moi o: ty le doan dung / CPI")
-    print(f"{'Chuong trinh':20s} {'Nhanh':>5s} | " + " | ".join(f"{n:>13s}" for n in rt.NAMES))
+    print(f"Gshare dung {args.hist} bit lich su.")
+    print("Cot 'Co DK' / 'Vo DK': so nhanh co dieu kien / so nhay vo dieu kien (beq $zero,$zero).")
+    print("O moi o: ty le doan dung tren nhanh CO DIEU KIEN / CPI (CPI tinh tren ca chuong trinh).")
+    print(f"{'Chuong trinh':20s} {'Co DK':>5s} {'Vo DK':>5s} | " + " | ".join(f"{n:>13s}" for n in rt.NAMES))
+    uncond_rows = []
     for name, words in programs:
         ref = rt.reference(words)
         (sim / "rand.hex").write_text("\n".join(f"{w:08x}" for w in words) + "\n")
@@ -84,13 +87,22 @@ def main():
         errs = rt.check(0, ref, cfgs)
         if errs:
             sys.exit(f"{name}: RTL khac mo hinh tham chieu: {errs[0]}")
+        n_cond = ref["branches"] - ref["uncond"]
         cells = []
         for i in range(len(rt.NAMES)):
             c = cfgs[i]
-            acc = 100.0 * (c["branches"] - c["flushes"]) / c["branches"]
+            ok = (c["branches"] - c["uncond"]) - (c["flushes"] - c["uncond_flushes"])
+            acc = 100.0 * ok / max(n_cond, 1)
             cells.append(f"{acc:5.1f}% / {c['cycles'] / c['retired']:.3f}")
-        print(f"{name:20s} {ref['branches']:5d} | " + " | ".join(f"{x:>13s}" for x in cells))
-
+        print(f"{name:20s} {n_cond:5d} {ref['uncond']:5d} | " + " | ".join(f"{x:>13s}" for x in cells))
+        if ref["uncond"]:
+            uncond_rows.append((name, ref["uncond"],
+                                [cfgs[i]["uncond"] - cfgs[i]["uncond_flushes"] for i in range(len(rt.NAMES))]))
+    if uncond_rows:
+        print()
+        print("Nhay vo dieu kien: so lan doan dung / tong")
+        for name, n, oks in uncond_rows:
+            print(f"{name:20s} | " + " | ".join(f"{f'{k}/{n}':>13s}" for k in oks))
 
 if __name__ == "__main__":
     main()

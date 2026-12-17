@@ -45,7 +45,7 @@ def reference(words, max_steps=10000):
     regs = [0] * 32
     dmem = [0] * 64
     pc = 0
-    retired = branches = taken = stalls = 0
+    retired = branches = taken = stalls = uncond = 0
     prev_load_rt = None                      # rt của lw vừa thực hiện (để đếm stall)
     for _ in range(max_steps):
         ins = imem[(pc >> 2) & 63]
@@ -84,6 +84,8 @@ def reference(words, max_steps=10000):
             dmem[((a + sext16(imm)) >> 2) & 63] = b
         elif op in (OPC["beq"], OPC["bne"]):
             branches += 1
+            if op == OPC["beq"] and rs == 0 and rt == 0:   # beq $zero,$zero: nhảy vô điều kiện
+                uncond += 1
             cond = (a == b) if op == OPC["beq"] else (a != b)
             if cond:
                 taken += 1
@@ -94,7 +96,7 @@ def reference(words, max_steps=10000):
     else:
         raise RuntimeError("chuong trinh khong dung (vong lap vo han?)")
     return {"regs": regs, "dmem": dmem, "retired": retired,
-            "branches": branches, "taken": taken, "stalls": stalls}
+            "branches": branches, "taken": taken, "stalls": stalls, "uncond": uncond}
 
 
 # ------------------------------------------------------- sinh chương trình ngẫu nhiên
@@ -149,9 +151,10 @@ def parse_output(path):
         if parts[0] == "timeout":
             raise RuntimeError("RTL timeout, halt = " + parts[1])
         if parts[0] == "cfg":
-            i, cyc, ins, br, fl, st = map(int, parts[1:])
+            i, cyc, ins, br, fl, st, ub, uf = map(int, parts[1:])
             cur = cfgs[i] = {"cycles": cyc, "retired": ins, "branches": br,
-                             "flushes": fl, "stalls": st, "regs": [0] * 32, "dmem": [0] * 64}
+                             "flushes": fl, "stalls": st, "uncond": ub, "uncond_flushes": uf,
+                             "regs": [0] * 32, "dmem": [0] * 64}
         elif parts[0] == "reg":
             cur["regs"][int(parts[1])] = int(parts[2], 16)
         elif parts[0] == "mem":
@@ -170,7 +173,7 @@ def check(seed, ref, cfgs):
             for idx, (r, g) in enumerate(zip(ref[key], got[key])):
                 if r != g:
                     errs.append(f"{name}: {key}[{idx}] = {g:08x}, mo hinh = {r:08x}")
-        for key in ("retired", "branches", "stalls"):
+        for key in ("retired", "branches", "stalls", "uncond"):
             if got[key] != ref[key]:
                 errs.append(f"{name}: {key} = {got[key]}, mo hinh = {ref[key]}")
         # Bất biến về thời gian: 3 chu kỳ đổ đầy ống, 1 chu kỳ mỗi stall, 2 mỗi flush.
@@ -179,9 +182,13 @@ def check(seed, ref, cfgs):
             errs.append(f"{name}: cycles = {got['cycles']}, ky vong {expect}")
         if not 0 <= got["flushes"] <= got["branches"]:
             errs.append(f"{name}: flushes = {got['flushes']} vuot qua so nhanh")
+        if not 0 <= got["uncond_flushes"] <= min(got["uncond"], got["flushes"]):
+            errs.append(f"{name}: uncond_flushes = {got['uncond_flushes']} khong hop le")
     # ANT luôn đoán Not Taken: số flush phải đúng bằng số nhánh thực sự nhảy.
     if cfgs[0]["flushes"] != ref["taken"]:
         errs.append(f"ANT: flushes = {cfgs[0]['flushes']}, mo hinh (so nhanh nhay) = {ref['taken']}")
+    if cfgs[0]["uncond_flushes"] != ref["uncond"]:
+        errs.append(f"ANT: uncond_flushes = {cfgs[0]['uncond_flushes']}, mo hinh = {ref['uncond']}")
     return errs
 
 

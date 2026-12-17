@@ -2,6 +2,8 @@
 
 Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilog, mô phỏng bằng Icarus Verilog, xem dạng sóng bằng GTKWave.
 
+CPU là **MIPS-like**: dùng mã lệnh MIPS32 cho một tập lệnh con, nhưng **không có delay slot** (lệnh sau nhánh không được thực thi khi nhánh nhảy). Chạy đối chiếu trên MARS cần để chế độ *Delayed Branching* tắt, đây cũng là mặc định của MARS.
+
 ## 1. Cấu trúc thư mục
 
 | Thư mục | Nội dung |
@@ -18,6 +20,9 @@ Bài tập lớn môn Kiến trúc máy tính (HUST). Thiết kế bằng Verilo
 - **Pipeline 5 tầng** IF – ID – EX – MEM – WB. Lệnh hỗ trợ: `add, sub, and, or, slt, addi, andi, lw, sw, beq, bne, syscall`.
 - `andi` mở rộng hằng 16 bit bằng số 0. Bộ giải mã bỏ qua các mã hàm R-type ngoài tập lệnh trên.
 - Bộ nhớ lệnh và bộ nhớ dữ liệu mỗi loại 64 từ, đánh địa chỉ bằng `PC[7:2]` / `addr[7:2]`. Bộ nhớ dữ liệu khởi tạo bằng 0.
+  Bộ nhớ **không kiểm tra biên**: các bit địa chỉ cao bị bỏ qua, nên địa chỉ `0x100` trùng với `0x00`.
+- Bộ nhớ lệnh, bộ nhớ dữ liệu và tập thanh ghi lấy giá trị đầu bằng khối `initial` / `$readmemh`, không có reset.
+  Cách này chỉ dùng được trên FPGA (giá trị nằm trong bitstream) hoặc khi mô phỏng, không dùng cho ASIC.
 - CPU dừng ở mọi `syscall`, không đọc `$v0`. Khi `syscall` (`0x0000000C`) tới ID, CPU ngừng nhận lệnh mới. Các lệnh cũ hơn hoàn tất và `halt` lên 1 khi `syscall` tới WB. Nếu nhánh ở EX phát hiện đoán sai, nó hủy cả `syscall` trên đường sai và CPU tiếp tục từ `recover_pc`.
 - Chỉ số Gshare bằng `PC[7:2] XOR GHR`. GHR mặc định lưu 6 kết quả nhánh đã xác nhận tại EX. Mỗi nhánh được nhận từ IF vào ID dịch lịch sử một lần. Khi flush, GHR khôi phục từ lịch sử đã xác nhận và kết quả thực của nhánh ở EX.
 - **PHT:** 64 mục, bộ đếm bão hòa 2 bit, reset về `01` (weakly not taken). Có bypass đọc–ghi cùng chu kỳ.
@@ -45,8 +50,10 @@ Các tham số được truyền xuống `bp_top` và `ghr_gshare`. Cổng của
 
 - **Forwarding** từ EX/MEM và MEM/WB về đầu vào ALU.
 - Sau `lw`, CPU chờ 1 chu kỳ nếu lệnh ở ID đọc thanh ghi mà `lw` sắp ghi và thanh ghi đó khác `$zero`. Các lệnh R-type được hỗ trợ, `sw`, `beq` và `bne` đọc cả `rs` và `rt`. Các lệnh `addi`, `andi` và `lw` chỉ đọc `rs`.
-  Khi stall, `bp_top` giữ nguyên `id_index` và chèn bubble vào `ex_index`, nên lệnh nhánh luôn huấn luyện đúng dòng PHT đã dùng lúc dự đoán.
+  Chỉ số PHT tính ở IF (`lookup_index` của `bp_top`) đi cùng lệnh qua hai thanh ghi pipeline của CPU (`id_pht_idx`, `ex_pht_idx`) rồi quay lại `bp_top` làm `ex_index`.
+  Khi stall, `id_pht_idx` giữ nguyên như các thanh ghi IF/ID khác, nên lệnh nhánh luôn huấn luyện đúng dòng PHT đã dùng lúc dự đoán.
 - **Reset và flush tách biệt:** `rst_n` là reset bất đồng bộ; `mispredict_flush` và bubble là xóa đồng bộ (chỉ xét tại cạnh lên clk).
+  Khi flush chỉ xóa các bit điều khiển và `valid`. Thanh ghi dữ liệu (`ex_pc`, `ex_rd1`, `ex_imm_ext`, ...) giữ nguyên vì bubble không ghi thanh ghi, không ghi bộ nhớ và không phải nhánh.
 
 ## 4. Bộ đếm hiệu năng
 
@@ -55,6 +62,8 @@ Các tham số được truyền xuống `bp_top` và `ghr_gshare`. Cổng của
 - `total_cycles`: số chu kỳ xung nhịp.
 - `total_instrs`: số lệnh hoàn tất (đi tới WB, kể cả `syscall`). Mỗi tầng pipeline mang một bit `valid`, nên bubble do stall hoặc flush không được tính.
 - `total_branches`, `total_flushes`: số lệnh nhánh đã phân giải tại EX và số lần đoán sai. `correct_preds = total_branches - total_flushes`.
+- `total_uncond`, `uncond_flushes`: phần trong hai số trên thuộc về nhảy vô điều kiện `beq $zero, $zero` (lệnh `b` của MARS).
+  Nhánh có điều kiện = `total_branches - total_uncond`. Tách ra để tỷ lệ đoán đúng không bị nhảy vô điều kiện làm lệch.
 - **CPI** = `total_cycles / total_instrs`.
 
 ## 5. Kết quả mô phỏng (`tb/tb_mips_bp.v`)
@@ -91,18 +100,20 @@ Chỉ cột Gshare thay đổi. Cột ANT và bimodal giống chế độ mặc 
 
 ### So sánh 5 bộ dự đoán (`python scripts/benchmark.py`)
 
-Mỗi ô ghi: tỷ lệ đoán đúng / CPI. Mọi chương trình đều được so với mô hình tham chiếu Python trước khi in. Bubble sort dùng 16 phần tử (255 nhánh) với 3 bộ dữ liệu.
+Cột "Có ĐK" là số nhánh có điều kiện, "Vô ĐK" là số nhảy vô điều kiện (`beq $zero, $zero`). Mỗi ô ghi: tỷ lệ đoán đúng **trên nhánh có điều kiện** / CPI của cả chương trình. Mọi chương trình đều được so với mô hình tham chiếu Python trước khi in. Bubble sort dùng 16 phần tử (255 nhánh) với 3 bộ dữ liệu.
 
 **GHR 6 bit (`HIST_LEN = 6`, mặc định):**
 
-| Chương trình | Nhánh | ANT | Gshare | Gshare + spec | Bimodal | BTFN |
-| :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| P1 test_program | 27 | 37,0 % / 1,536 | 48,1 % / 1,449 | 55,6 % / 1,391 | 33,3 % / 1,565 | 63,0 % / 1,333 |
-| P2 test_loaduse | 11 | 45,5 % / 1,553 | 54,5 % / 1,500 | 54,5 % / 1,500 | 81,8 % / 1,342 | 90,9 % / 1,289 |
-| P3 test_long | 170 | 30,0 % / 1,609 | 84,7 % / 1,139 | 86,5 % / 1,124 | 45,3 % / 1,477 | 70,0 % / 1,265 |
-| Bubble ngẫu nhiên | 255 | 18,8 % / 1,538 | 74,1 % / 1,255 | 74,1 % / 1,255 | **78,8 %** / 1,231 | 59,2 % / 1,331 |
-| Bubble đã sắp xếp | 255 | 6,3 % / 1,643 | 87,8 % / 1,198 | 87,8 % / 1,198 | **92,5 %** / 1,172 | 46,7 % / 1,422 |
-| Bubble đảo ngược | 255 | 53,3 % / 1,307 | 92,2 % / 1,139 | 92,2 % / 1,139 | 92,9 % / 1,135 | **93,7 %** / 1,132 |
+| Chương trình | Có ĐK | Vô ĐK | ANT | Gshare | Gshare + spec | Bimodal | BTFN |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| P1 test_program | 27 | 0 | 37,0 % / 1,536 | 48,1 % / 1,449 | 55,6 % / 1,391 | 33,3 % / 1,565 | 63,0 % / 1,333 |
+| P2 test_loaduse | 6 | 5 | 83,3 % / 1,553 | 83,3 % / 1,500 | 83,3 % / 1,500 | 83,3 % / 1,342 | 83,3 % / 1,289 |
+| P3 test_long | 170 | 0 | 30,0 % / 1,609 | 84,7 % / 1,139 | 86,5 % / 1,124 | 45,3 % / 1,477 | 70,0 % / 1,265 |
+| Bubble ngẫu nhiên | 255 | 0 | 18,8 % / 1,538 | 74,1 % / 1,255 | 74,1 % / 1,255 | **78,8 %** / 1,231 | 59,2 % / 1,331 |
+| Bubble đã sắp xếp | 255 | 0 | 6,3 % / 1,643 | 87,8 % / 1,198 | 87,8 % / 1,198 | **92,5 %** / 1,172 | 46,7 % / 1,422 |
+| Bubble đảo ngược | 255 | 0 | 53,3 % / 1,307 | 92,2 % / 1,139 | 92,2 % / 1,139 | 92,9 % / 1,135 | **93,7 %** / 1,132 |
+
+Nhảy vô điều kiện ở P2 (số lần đoán đúng / 5): ANT 0, Gshare 1, Gshare + spec 1, Bimodal 4, BTFN 5.
 
 **Thí nghiệm độ dài lịch sử** (`python scripts/benchmark.py --hist 2`):
 
@@ -128,11 +139,14 @@ Mỗi ô ghi: tỷ lệ đoán đúng / CPI. Mọi chương trình đều đư�
   nên lợi ích chỉ thấy rõ ở chương trình có nhánh dày đặc như P3.
 - Trên P3, Gshare giảm số chu kỳ 29,2 % so với ANT (637 → 451), tức **speedup 1,41×**.
 - P1 và P2 chỉ có 27 và 11 nhánh, dùng để kiểm tra chức năng, không dùng để kết luận về hiệu năng.
+  Ở P2, 5/11 nhánh là `beq $zero, $zero`. Tính riêng nhánh có điều kiện thì **mọi cấu hình đều đoán đúng 5/6**;
+  khác biệt về CPI giữa các cấu hình ở P2 hoàn toàn đến từ nhảy vô điều kiện (BTFN đoán đúng ngay vì nhảy lùi,
+  Gshare cần BTB hit và dòng PHT đã học).
 
 ### Hạn chế và hướng phát triển
 
 - ISA hẹp: chưa có `j`, `jal`, `jr`, `lui`, `ori`, `slti`, `sll`, nên chưa chạy được chương trình MARS thông thường.
-- Chưa có báo cáo tổng hợp (LUT, FF, Fmax). Đường tổ hợp dài nhất dự kiến đi từ thanh ghi WB qua forwarding, ALU,
+- Chưa có báo cáo tổng hợp (LUT, FF, Fmax) vì chưa chạy Vivado. Đường tổ hợp dài nhất dự kiến đi từ thanh ghi WB qua forwarding, ALU,
   so sánh nhánh, bypass PHT/BTB rồi tới chọn `next_pc`.
 
 ## 6. Chạy mô phỏng

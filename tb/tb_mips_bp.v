@@ -73,9 +73,9 @@ module tb_mips_bp;
             issued_index <= fetched_index;
         end
         if (rst_n && !h2p && u_p2_bp.ex_is_branch &&
-            u_p2_bp.u_bp_top.ex_index !== issued_index) begin
+            u_p2_bp.ex_pht_idx !== issued_index) begin
             $display("FAIL @%0t: nhanh PC=%h dung ex_index=%0d, ky vong %0d (lech do stall)",
-                     $time, u_p2_bp.ex_pc, u_p2_bp.u_bp_top.ex_index,
+                     $time, u_p2_bp.ex_pc, u_p2_bp.ex_pht_idx,
                      issued_index);
             errors = errors + 1;
         end

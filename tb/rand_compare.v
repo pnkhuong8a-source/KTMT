@@ -10,7 +10,7 @@ module rand_compare;
     always #5 clk = ~clk;
 
     wire [4:0]  h;
-    wire [31:0] cyc [0:4], br [0:4], fl [0:4], ins [0:4];
+    wire [31:0] cyc [0:4], br [0:4], fl [0:4], ins [0:4], ub [0:4], uf [0:4];
     integer stalls [0:4];
     integer fd, c, r;
 
@@ -18,7 +18,7 @@ module rand_compare;
     mips_pipeline_bp #(.ENABLE_BP(BP), .IMEM_FILE("sim/rand.hex"), .GHR_SPEC(SPEC), .USE_GSHARE(GS), .HIST_LEN(HIST_LEN)) u``I ( \
         .clk(clk), .rst_n(rst_n), .halt(h[I]), .reg_s0_out(), \
         .total_cycles(cyc[I]), .total_branches(br[I]), .total_flushes(fl[I]), \
-        .correct_preds(), .total_instrs(ins[I])); \
+        .correct_preds(), .total_instrs(ins[I]), .total_uncond(ub[I]), .uncond_flushes(uf[I])); \
     initial stalls[I] = 0; \
     always @(posedge clk) if (rst_n && !h[I] && u``I.stall_if) stalls[I] = stalls[I] + 1;
 
@@ -31,7 +31,7 @@ module rand_compare;
     task dump;
         input integer i;
         begin
-            $fdisplay(fd, "cfg %0d %0d %0d %0d %0d %0d", i, cyc[i], ins[i], br[i], fl[i], stalls[i]);
+            $fdisplay(fd, "cfg %0d %0d %0d %0d %0d %0d %0d %0d", i, cyc[i], ins[i], br[i], fl[i], stalls[i], ub[i], uf[i]);
             for (r = 0; r < 32; r = r + 1)
                 case (i)
                     0: $fdisplay(fd, "reg %0d %h", r, u0.regs[r]);

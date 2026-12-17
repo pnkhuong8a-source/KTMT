@@ -6,10 +6,12 @@ module tb_perf_counter;
     reg         rst_n = 0;
     reg         halt = 0;
     reg         ex_is_branch = 0;
+    reg         ex_is_uncond = 0;
     reg         retire = 0;
     reg         mispredict_flush = 0;
 
     wire [31:0] total_cycles, total_branches, total_flushes, correct_preds, total_instrs;
+    wire [31:0] total_uncond, uncond_flushes;
 
     integer errors = 0;
     task check;
@@ -28,13 +30,16 @@ module tb_perf_counter;
         .rst_n            (rst_n),
         .halt             (halt),
         .ex_is_branch     (ex_is_branch),
+        .ex_is_uncond     (ex_is_uncond),
         .retire           (retire),
         .mispredict_flush (mispredict_flush),
         .total_cycles     (total_cycles),
         .total_branches   (total_branches),
         .total_flushes    (total_flushes),
         .correct_preds    (correct_preds),
-        .total_instrs     (total_instrs)
+        .total_instrs     (total_instrs),
+        .total_uncond     (total_uncond),
+        .uncond_flushes   (uncond_flushes)
     );
 
     always #5 clk = ~clk; // Chu kỳ 10 ns
@@ -49,12 +54,12 @@ module tb_perf_counter;
         retire = 1;
         // Chu kỳ 2: nhánh đoán đúng, một lệnh hoàn tất
         @(negedge clk); ex_is_branch = 1; mispredict_flush = 0; retire = 1;
-        // Chu kỳ 3: nhánh đoán sai (flush), WB nhận bubble
-        @(negedge clk); ex_is_branch = 1; mispredict_flush = 1; retire = 0;
+        // Chu kỳ 3: nhảy vô điều kiện đoán sai (flush), WB nhận bubble
+        @(negedge clk); ex_is_branch = 1; ex_is_uncond = 1; mispredict_flush = 1; retire = 0;
         // Chu kỳ 4: không có nhánh, một lệnh hoàn tất
-        @(negedge clk); ex_is_branch = 0; mispredict_flush = 0; retire = 1;
-        // Chu kỳ 5: nhánh đoán đúng, một lệnh hoàn tất
-        @(negedge clk); ex_is_branch = 1; retire = 1;
+        @(negedge clk); ex_is_branch = 0; ex_is_uncond = 0; mispredict_flush = 0; retire = 1;
+        // Chu kỳ 5: nhảy vô điều kiện đoán đúng, một lệnh hoàn tất
+        @(negedge clk); ex_is_branch = 1; ex_is_uncond = 1; retire = 1;
         // Kết thúc: halt = 1, các bộ đếm phải đứng yên dù đầu vào vẫn bật
         @(negedge clk); halt = 1; mispredict_flush = 1;
         repeat (2) @(negedge clk);
@@ -64,8 +69,10 @@ module tb_perf_counter;
         check(total_flushes  === 1, "1 lan flush");
         check(correct_preds  === 2, "2 lan doan dung");
         check(total_instrs   === 4, "4 lenh hoan tat (bubble khong tinh)");
+        check(total_uncond   === 2, "2 nhay vo dieu kien");
+        check(uncond_flushes === 1, "1 lan doan sai nhay vo dieu kien");
         if (errors) $fatal(1, "CO %0d LOI", errors);
-        $display("ALL PASS: 5 cycles, 3 branches, 2 correct, 1 flush, 4 instrs");
+        $display("ALL PASS: 5 cycles, 3 branches (2 uncond), 2 correct, 1 flush, 4 instrs");
         $finish;
     end
 endmodule
