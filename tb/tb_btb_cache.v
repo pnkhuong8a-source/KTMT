@@ -14,7 +14,7 @@ module tb_btb_cache;
         .update_pc(update_pc), .update_target(update_target));
     always #5 clk = ~clk;
 
-    // Look up pc and compare hit (and target when hit = 1).
+    // The BTB returns the target on a hit and zero on a miss.
     task check_lookup;
         input [31:0] pc;
         input exp_hit;
@@ -22,7 +22,7 @@ module tb_btb_cache;
         begin
             if_pc = pc;
             #1;
-            if (hit !== exp_hit || (exp_hit && target_pc !== exp_target)) begin
+            if (hit !== exp_hit || target_pc !== exp_target) begin
                 $display("FAIL pc=%h hit=%b target=%h expected hit=%b target=%h",
                          pc, hit, target_pc, exp_hit, exp_target);
                 $fatal(1);
@@ -119,10 +119,16 @@ module tb_btb_cache;
             check_lookup({24'h001234, i[5:0], 2'b00}, 1, 32'h0040_0000 + i*4);
         $display("PASS 64/64 entries write/read");
 
-        // 10. Reset priority even when update_en is asserted.
-        @(negedge clk); update_en = 1; update_pc = 32'h0000_0000; update_target = 32'h1; rst_n = 0;
-        #1;
+        // 10. An exact IF/EX address match must miss throughout reset, including
+        // before the first rising edge. The attempted update must not survive reset.
+        @(negedge clk); update_en = 1; update_pc = 32'h40; update_target = 32'h80; rst_n = 0;
+        check_lookup(update_pc, 0, 0);
+        @(posedge clk); check_lookup(update_pc, 0, 0);
         for (i = 0; i < 64; i = i + 1) check_lookup({24'h001234, i[5:0], 2'b00}, 0, 0);
+        @(negedge clk); update_en = 0; rst_n = 1;
+        check_lookup(update_pc, 0, 0);
+        write_btb(1, 32'h40, 32'h90);
+        check_lookup(32'h40, 1, 32'h90);
         $display("ALL PASS: %0d checks; Hit/Miss/Tag overwrite; 64/64 entries.", checks);
         $finish;
     end

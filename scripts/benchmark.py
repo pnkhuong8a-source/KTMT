@@ -10,7 +10,6 @@ Mỗi chương trình được chạy trên mô hình tham chiếu Python để 
 
 import argparse
 import random
-import subprocess
 import sys
 from pathlib import Path
 
@@ -50,19 +49,7 @@ def load_hex(name):
     return [int(x, 16) for x in (ROOT / "sw" / name).read_text().split()]
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--hist", type=int, default=6, help="so bit lich su Gshare (1..6)")
-    args = ap.parse_args()
-
-    sim = ROOT / "sim"
-    sim.mkdir(exist_ok=True)
-    vvp = sim / "bench.vvp"
-    rtl = sorted((ROOT / "rtl").glob("*.v"))
-    subprocess.run(["iverilog", "-g2012", "-o", str(vvp), "-s", "rand_compare",
-                    f"-Prand_compare.HIST_LEN={args.hist}",
-                    *map(str, rtl), str(ROOT / "tb" / "rand_compare.v")], cwd=ROOT, check=True)
-
+def run_benchmarks(run_dir, hist_len):
     rng = random.Random(2026)
     data = [rng.randint(-50, 50) for _ in range(16)]    # 16 phần tử cố định, lặp lại được
     programs = [
@@ -74,16 +61,14 @@ def main():
         ("Bubble dao nguoc", bubble_sort(sorted(data, reverse=True))),
     ]
 
-    print(f"Gshare dung {args.hist} bit lich su.")
+    print(f"Gshare dung {hist_len} bit lich su.")
     print("Cot 'Co DK' / 'Vo DK': so nhanh co dieu kien / so nhay vo dieu kien (beq $zero,$zero).")
     print("O moi o: ty le doan dung tren nhanh CO DIEU KIEN / CPI (CPI tinh tren ca chuong trinh).")
     print(f"{'Chuong trinh':20s} {'Co DK':>5s} {'Vo DK':>5s} | " + " | ".join(f"{n:>13s}" for n in rt.NAMES))
     uncond_rows = []
     for name, words in programs:
         ref = rt.reference(words)
-        (sim / "rand.hex").write_text("\n".join(f"{w:08x}" for w in words) + "\n")
-        subprocess.run(["vvp", "-n", str(vvp)], cwd=ROOT, check=True, capture_output=True)
-        cfgs = rt.parse_output(sim / "rand_out.txt")
+        cfgs = rt.simulate(run_dir, words)
         errs = rt.check(0, ref, cfgs)
         if errs:
             sys.exit(f"{name}: RTL khac mo hinh tham chieu: {errs[0]}")
@@ -103,6 +88,15 @@ def main():
         print("Nhay vo dieu kien: so lan doan dung / tong")
         for name, n, oks in uncond_rows:
             print(f"{name:20s} | " + " | ".join(f"{f'{k}/{n}':>13s}" for k in oks))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--hist", type=int, choices=range(1, 7), default=6, help="so bit lich su Gshare (1..6)")
+    args = ap.parse_args()
+    with rt.comparison_run("benchmark", args.hist) as run_dir:
+        run_benchmarks(run_dir, args.hist)
+
 
 if __name__ == "__main__":
     main()

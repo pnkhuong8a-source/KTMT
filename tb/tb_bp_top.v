@@ -125,8 +125,10 @@ module tb_bp_top;
         branch(1, 32'ha0); // Đúng hướng nhưng sai đích
         check(pred_taken && pred_target_pc === 32'ha0, "Replace stale BTB target");
         branch(0, DEST); // Đã nhảy nhưng phải quay lại PC+4
-        rst_n = 0; #1;
-        check(!pred_taken && !mispredict_flush, "Reset after training");
+        rst_n = 0; ex_is_branch = 1; ex_actual_taken = 1; ex_pred_taken = 0; #1;
+        check(!pred_taken && pred_target_pc === 32'd0 && !mispredict_flush,
+              "Reset suppresses a matching BTB update and EX flush");
+        ex_is_branch = 0;
         // Hai nhánh liên tiếp: A được đoán Taken đến B, B được đoán Not Taken.
         // B phải dùng chỉ số đã chụp tại IF dù lịch sử thay đổi trước khi B tới EX.
         @(negedge clk); rst_n = 1; if_pc = PC;
