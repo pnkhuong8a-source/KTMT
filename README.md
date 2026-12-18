@@ -24,13 +24,13 @@ CPU là **MIPS-like**: dùng mã lệnh MIPS32 cho một tập lệnh con, nhưn
 - Bộ nhớ lệnh, bộ nhớ dữ liệu và tập thanh ghi lấy giá trị đầu bằng khối `initial` / `$readmemh`, không có reset.
   Cách này chỉ dùng được trên FPGA (giá trị nằm trong bitstream) hoặc khi mô phỏng, không dùng cho ASIC.
 - CPU dừng ở mọi `syscall`, không đọc `$v0`. Khi `syscall` (`0x0000000C`) tới ID, CPU ngừng nhận lệnh mới. Các lệnh cũ hơn hoàn tất và `halt` lên 1 khi `syscall` tới WB. Nếu nhánh ở EX phát hiện đoán sai, nó hủy cả `syscall` trên đường sai và CPU tiếp tục từ `recover_pc`.
-- Chỉ số Gshare bằng `PC[7:2] XOR GHR`. GHR mặc định lưu 6 kết quả nhánh đã xác nhận tại EX. Mỗi nhánh được nhận từ IF vào ID dịch lịch sử một lần. Khi flush, GHR khôi phục từ lịch sử đã xác nhận và kết quả thực của nhánh ở EX.
+- Chỉ số Gshare mặc định bằng `PC[7:2] XOR GHR`. GHR lưu 6 kết quả nhánh đã xác nhận tại EX. Với `GHR_SPEC=1`, mỗi nhánh được nhận từ IF vào ID dịch hướng dự đoán vào GHR suy đoán một lần. Khi flush, GHR suy đoán khôi phục từ lịch sử đã xác nhận và kết quả thực của nhánh ở EX.
 - **PHT:** 64 mục, bộ đếm bão hòa 2 bit, reset về `01` (weakly not taken). Có bypass đọc–ghi cùng chu kỳ.
 - **BTB:** ánh xạ trực tiếp 64 mục, chỉ số `PC[7:2]`, tag `PC[31:8]` (24 bit). Có bypass đọc–ghi cùng chu kỳ. Chỉ bit valid được reset.
-  Lưu ý phạm vi: bộ nhớ lệnh chỉ có 64 từ nên `PC[31:8]` luôn bằng 0 và tag chưa phân biệt được gì
-  khi chạy cả CPU. Đích của `beq`/`bne` cố định theo PC, nên nhánh "đúng hướng, sai đích" (`wrong_target`)
-  không xảy ra. Hai cơ chế này được giữ để BTB đúng khi mở rộng bộ nhớ lệnh hoặc thêm lệnh nhảy gián tiếp
-  (`jr`), và đã được kiểm thử ở mức khối (`tb_btb_cache`, `tb_bp_top`, `tb_bp_controller`).
+  PC của CPU rộng 32 bit. Ví dụ, `0x10` và `0x110` cùng đọc `imem[4]` và tra cùng dòng BTB, với tag lần lượt bằng 0 và 1.
+  Khi reset, BTB trả `hit=0` và `target_pc=0` kể cả khi EX yêu cầu ghi đúng địa chỉ IF đang đọc.
+  Đích của `beq`/`bne` cố định theo từng PC. Ca ghi đè tag được kiểm tra trong `tb_btb_cache`,
+  còn `tb_bp_top` và `tb_bp_controller` cấp một đích dự đoán sai để kiểm tra `wrong_target`.
 - **Quy tắc dự đoán:** `pred_taken = PHT dự đoán Taken AND BTB hit`. BTB miss thì đi tiếp `PC + 4`.
 - **Phân giải nhánh tại EX:** đoán sai (sai hướng hoặc sai đích) thì flush 2 lệnh (IF/ID, ID/EX), nạp `recover_pc`. Phạt 2 chu kỳ.
 
@@ -133,10 +133,9 @@ Nhảy vô điều kiện ở P2 (số lần đoán đúng / 5): ANT 0, Gshare 1
   bubble sort đã sắp xếp. Bộ dự đoán động thắng BTFN ở 3/4 chương trình dài.
 - **Độ dài lịch sử phải cân với kích thước PHT.** PHT chỉ có 64 dòng. GHR 6 bit rải một nhánh ra nhiều dòng
   nên học chậm. Giảm xuống 2 bit, Gshare đạt 89,4 % trên P3 và gần bằng bimodal trên bubble sort.
-- **GHR suy đoán** (`GHR_SPEC = 1`) không kém chế độ mặc định ở mọi chương trình đã thử với lịch sử 2 và 6 bit
-  (riêng với 1 bit thì kém hẳn trên P3: 68,2 % so với 85,3 %). Trong pipeline này, lúc tra cứu chỉ có
-  tối đa 1 nhánh cũ hơn chưa kịp ghi vào GHR (đo được: P3 có 96/170 lần trễ 1 nhánh, bubble sort 0/255 lần),
-  nên lợi ích chỉ thấy rõ ở chương trình có nhánh dày đặc như P3.
+- **GHR suy đoán** (`GHR_SPEC = 1`) đạt tỷ lệ đoán đúng bằng hoặc cao hơn chế độ mặc định trên sáu chương trình trong bảng với lịch sử 2 và 6 bit. Trên P3 với lịch sử 1 bit, hai tỷ lệ lần lượt là 68,2 % và 85,3 %.
+  IF tra cứu trước cạnh xung ghi kết quả EX vào GHR đã xác nhận. Khi ba nhánh liên tiếp cùng ở trong pipeline, nhánh tại IF có thể tra cứu khi **hai** nhánh cũ hơn ở ID và EX đều chưa ghi kết quả vào GHR.
+  Với Gshare mặc định 6 bit, 96/170 nhánh của P3 được nạp khi còn một nhánh cũ hơn chưa cập nhật GHR. Với mỗi bộ dữ liệu bubble sort, cả 255 nhánh đều được nạp sau khi các nhánh trước đã cập nhật GHR.
 - Trên P3, Gshare giảm số chu kỳ 29,2 % so với ANT (637 → 451), tức **speedup 1,41×**.
 - P1 và P2 chỉ có 27 và 11 nhánh, dùng để kiểm tra chức năng, không dùng để kết luận về hiệu năng.
   Ở P2, 5/11 nhánh là `beq $zero, $zero`. Tính riêng nhánh có điều kiện thì **mọi cấu hình đều đoán đúng 5/6**;
@@ -161,6 +160,8 @@ python scripts/benchmark.py     # bảng so sánh 5 bộ dự đoán (thêm --hi
 ```
 
 Script chạy lần lượt từng testbench, nên bảng hiệu năng của `tb_mips_bp` nằm giữa output. Kết thúc thành công sẽ in `Passed 8 testbenches`.
+
+Mỗi lượt chạy `benchmark.py` hoặc `random_test.py` dùng một thư mục riêng trong `sim/`, nên có thể chạy đồng thời. Khi kết quả RTL lệch mô hình, script in đường dẫn thư mục chứa chương trình `sim/rand.hex` và log mô phỏng `vvp.log` của lượt đó.
 
 Để chạy riêng bài so sánh hiệu năng và xem dạng sóng của lần chạy đó, dùng các lệnh sau. Thêm `-DGHR_SPEC` sau `-Wall` để chạy chế độ suy đoán.
 

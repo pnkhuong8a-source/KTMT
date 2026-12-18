@@ -24,7 +24,7 @@ module bp_top #(
     output wire        mispredict_flush,
     output wire [31:0] recover_pc
 );
-    wire resolve = ex_is_branch;      // ex_is_branch đã về 0 khi reset (thanh ghi ID/EX)
+    wire resolve = rst_n && ex_is_branch;
     wire pht_taken, btb_hit;
     wire [31:0] btb_target;
 

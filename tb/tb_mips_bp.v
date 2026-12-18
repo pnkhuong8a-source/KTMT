@@ -1,9 +1,9 @@
 `timescale 1ns/1ps
 
-// Testbench tích hợp: chạy song song MIPS cơ sở (ENABLE_BP=0) và MIPS + Gshare/BTB
-// (ENABLE_BP=1) trên 2 chương trình, tự kiểm tra $s0 và in bảng hiệu năng.
+// Testbench tích hợp: so sánh ANT và Gshare trên 3 chương trình, thêm bimodal và BTFN ở P3.
 //   P1: sw/imem.hex          (2 vòng lặp lồng nhau, kỳ vọng $s0 = 12)
 //   P2: sw/imem_loaduse.hex  (lw ngay trước beq -> load-use stall, kỳ vọng $s0 = 10)
+//   P3: sw/imem_long.hex     (2 vòng lặp 10 x 8, kỳ vọng $s0 = 160)
 // Chạy từ thư mục gốc repo:
 //   iverilog -g2012 -y rtl -s tb_mips_bp -o sim/mips_sim.vvp tb/tb_mips_bp.v
 //   vvp sim/mips_sim.vvp
@@ -25,6 +25,8 @@ module tb_mips_bp;
     wire [31:0] c2b, b2b, f2b, k2b, n2b,  c2p, b2p, f2p, k2p, n2p;
     wire [31:0] c3b, b3b, f3b, k3b, n3b,  c3p, b3p, f3p, k3p, n3p;
     wire [31:0] c3m, b3m, f3m, k3m, n3m;  // P3 với bimodal (USE_GSHARE = 0)
+    wire        halt_btfn;
+    wire [31:0] s0_btfn, branches_btfn, flushes_btfn;
 
     mips_pipeline_bp #(.ENABLE_BP(0), .IMEM_FILE("sw/imem.hex"), .GHR_SPEC(SPEC)) u_p1_base (
         .clk(clk), .rst_n(rst_n), .halt(h1b), .reg_s0_out(s1b),
@@ -57,6 +59,9 @@ module tb_mips_bp;
         .clk(clk), .rst_n(rst_n), .halt(h3m), .reg_s0_out(s3m),
         .total_cycles(c3m), .total_branches(b3m), .total_flushes(f3m), .correct_preds(k3m),
         .total_instrs(n3m));
+    mips_pipeline_bp #(.ENABLE_BP(2), .IMEM_FILE("sw/imem_long.hex")) u_p3_btfn (
+        .clk(clk), .rst_n(rst_n), .halt(halt_btfn), .reg_s0_out(s0_btfn),
+        .total_branches(branches_btfn), .total_flushes(flushes_btfn));
 
     always #5 clk = ~clk;
 
@@ -122,7 +127,7 @@ module tb_mips_bp;
         clk = 0; rst_n = 0;
         @(negedge clk); rst_n = 1;
 
-        wait(h1b && h1p && h2b && h2p && h3b && h3p && h3m);
+        wait(h1b && h1p && h2b && h2p && h3b && h3p && h3m && halt_btfn);
         #20;
 
         $display("==========================================================");
@@ -149,9 +154,11 @@ module tb_mips_bp;
         check(c1b == 69 + 3 + 2*f1b && c1p == 69 + 3 + 2*f1p, "P1: chu ky theo so lenh va flush");
         check(c2b == 38 + 3 + 6 + 2*f2b && c2p == 38 + 3 + 6 + 2*f2p, "P2: chu ky theo so lenh, stall va flush");
         check(n1b == 69 && n1p == 69 && n2b == 38 && n2p == 38, "P1/P2: so lenh hoan tat");
-        check(s3b == 160 && s3p == 160 && s3m == 160, "P3: $s0 = 160 (ca ba cau hinh)");
+        check(s3b == 160 && s3p == 160 && s3m == 160 && s0_btfn == 160, "P3: $s0 = 160 (ca bon cau hinh)");
         check(b3b == 170 && b3p == 170 && n3b == 396 && n3p == 396, "P3: 170 nhanh, 396 lenh");
         check(f3b == 119 && f3p == P3_BP_FLUSHES && f3m == 93, "P3: flush cua ANT, Gshare, bimodal");
+        // BTFN sai ở 40 lần beq nhảy tới và ở lần thoát của 10 vòng trong, 1 vòng ngoài.
+        check(branches_btfn == 170 && flushes_btfn == 40 + 10 + 1, "P3: BTFN doan sai 51/170 nhanh");
         check(c3b == 396 + 3 + 2*f3b && c3p == 396 + 3 + 2*f3p, "P3: chu ky theo so lenh va flush");
         if (errors) $fatal(1, "CO %0d LOI", errors);
         $display("ALL PASS");

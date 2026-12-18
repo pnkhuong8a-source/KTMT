@@ -9,7 +9,7 @@ module btb_cache (
     input  wire        rst_n,        // Async reset, active low
     input  wire [31:0] if_pc,        // PC being fetched at IF
     output wire        hit,          // 1 when entry is valid and tag matches
-    output wire [31:0] target_pc,    // Meaningful only when hit = 1
+    output wire [31:0] target_pc,    // Target on a hit, zero on a miss
     input  wire        update_en,    // EX resolved a taken branch
     input  wire [31:0] update_pc,    // PC of that branch
     input  wire [31:0] update_target // Actual target address
@@ -29,9 +29,9 @@ module btb_cache (
     wire same_line  = update_en && (write_index == lookup_index);
     wire bypass_hit = same_line && (write_tag == lookup_tag);
 
-    // valid[] is cleared by the async reset, so hit is already 0 during reset.
-    assign hit       = same_line ? bypass_hit
-                                 : (valid[lookup_index] && (tag[lookup_index] == lookup_tag));
+    // Reset must also suppress the combinational bypass, which does not read valid[].
+    assign hit       = rst_n && (same_line ? bypass_hit
+                                           : (valid[lookup_index] && (tag[lookup_index] == lookup_tag)));
     assign target_pc = !hit       ? 32'd0 :
                        bypass_hit ? update_target : target[lookup_index];
 
@@ -47,7 +47,7 @@ module btb_cache (
     end
 
     always @(posedge clk) begin
-        if (update_en) begin
+        if (rst_n && update_en) begin
             tag[write_index]    <= write_tag;
             target[write_index] <= update_target; // Overwrites any entry with a different tag
         end

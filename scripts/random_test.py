@@ -8,11 +8,15 @@ Cách chạy từ thư mục gốc repo:
 """
 
 import argparse
+from contextlib import contextmanager
 import random
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[1]
 MASK = 0xFFFFFFFF
 LOOP_REG = 24          # $t8: bộ đếm vòng lặp, lệnh ngẫu nhiên không được ghi vào
 FUNCT = {"add": 0x20, "sub": 0x22, "and": 0x24, "or": 0x25, "slt": 0x2A}
@@ -46,6 +50,7 @@ def reference(words, max_steps=10000):
     dmem = [0] * 64
     pc = 0
     retired = branches = taken = stalls = uncond = 0
+    btfn_flushes = btfn_uncond_flushes = 0
     prev_load_rt = None                      # rt của lw vừa thực hiện (để đếm stall)
     for _ in range(max_steps):
         ins = imem[(pc >> 2) & 63]
@@ -84,19 +89,25 @@ def reference(words, max_steps=10000):
             dmem[((a + sext16(imm)) >> 2) & 63] = b
         elif op in (OPC["beq"], OPC["bne"]):
             branches += 1
+            cond = (a == b) if op == OPC["beq"] else (a != b)
+            offset = sext16(imm)
+            # BTFN đoán Taken khi offset âm, kể cả với beq $zero,$zero.
+            btfn_miss = cond != (offset < 0)
+            btfn_flushes += btfn_miss
             if op == OPC["beq"] and rs == 0 and rt == 0:   # beq $zero,$zero: nhảy vô điều kiện
                 uncond += 1
-            cond = (a == b) if op == OPC["beq"] else (a != b)
+                btfn_uncond_flushes += btfn_miss
             if cond:
                 taken += 1
-                next_pc = (pc + 4 + (sext16(imm) << 2)) & MASK
+                next_pc = (pc + 4 + (offset << 2)) & MASK
         if wr:                                 # bỏ qua ghi vào $zero
             regs[wr] = val & MASK
         pc = next_pc
     else:
         raise RuntimeError("chuong trinh khong dung (vong lap vo han?)")
     return {"regs": regs, "dmem": dmem, "retired": retired,
-            "branches": branches, "taken": taken, "stalls": stalls, "uncond": uncond}
+            "branches": branches, "taken": taken, "stalls": stalls, "uncond": uncond,
+            "btfn_flushes": btfn_flushes, "btfn_uncond_flushes": btfn_uncond_flushes}
 
 
 # ------------------------------------------------------- sinh chương trình ngẫu nhiên
@@ -142,6 +153,39 @@ def random_program(rng):
 
 
 # ------------------------------------------------------------------ chạy và so
+@contextmanager
+def comparison_run(prefix, hist_len=6):
+    """Biên dịch một lần cho mỗi lượt chạy và giữ lại dữ liệu nếu lượt đó lỗi."""
+    sim_root = ROOT / "sim"
+    sim_root.mkdir(exist_ok=True)
+    run_dir = Path(tempfile.mkdtemp(prefix=prefix + "-", dir=sim_root))
+    try:
+        # rand_compare dùng đường dẫn sim/ tính từ thư mục chạy vvp.
+        (run_dir / "sim").mkdir()
+        subprocess.run(
+            ["iverilog", "-g2012", "-s", "rand_compare", f"-Prand_compare.HIST_LEN={hist_len}",
+             "-o", "rand_compare.vvp", *sorted((ROOT / "rtl").glob("*.v")), ROOT / "tb/rand_compare.v"],
+            cwd=run_dir, check=True,
+        )
+        yield run_dir
+    except BaseException:
+        print(f"Thu muc mo phong duoc giu lai: {run_dir}", file=sys.stderr)
+        raise
+    else:
+        shutil.rmtree(run_dir)
+
+
+def simulate(run_dir, words):
+    sim = run_dir / "sim"
+    (sim / "rand.hex").write_text("".join(f"{word:08x}\n" for word in words), encoding="ascii")
+    result = sim / "rand_out.txt"
+    result.unlink(missing_ok=True)
+    with (run_dir / "vvp.log").open("w") as log:
+        subprocess.run(["vvp", "-n", "rand_compare.vvp"], cwd=run_dir, check=True,
+                       stdout=log, stderr=subprocess.STDOUT)
+    return parse_output(result)
+
+
 def parse_output(path):
     cfgs, cur = {}, None
     for line in path.read_text().split("\n"):
@@ -184,11 +228,15 @@ def check(seed, ref, cfgs):
             errs.append(f"{name}: flushes = {got['flushes']} vuot qua so nhanh")
         if not 0 <= got["uncond_flushes"] <= min(got["uncond"], got["flushes"]):
             errs.append(f"{name}: uncond_flushes = {got['uncond_flushes']} khong hop le")
-    # ANT luôn đoán Not Taken: số flush phải đúng bằng số nhánh thực sự nhảy.
-    if cfgs[0]["flushes"] != ref["taken"]:
-        errs.append(f"ANT: flushes = {cfgs[0]['flushes']}, mo hinh (so nhanh nhay) = {ref['taken']}")
-    if cfgs[0]["uncond_flushes"] != ref["uncond"]:
-        errs.append(f"ANT: uncond_flushes = {cfgs[0]['uncond_flushes']}, mo hinh = {ref['uncond']}")
+    for name, flushes, uncond_flushes in (
+        ("ANT", ref["taken"], ref["uncond"]),
+        ("BTFN", ref["btfn_flushes"], ref["btfn_uncond_flushes"]),
+    ):
+        got = cfgs[NAMES.index(name)]
+        if got["flushes"] != flushes:
+            errs.append(f"{name}: flushes = {got['flushes']}, mo hinh = {flushes}")
+        if got["uncond_flushes"] != uncond_flushes:
+            errs.append(f"{name}: uncond_flushes = {got['uncond_flushes']}, mo hinh = {uncond_flushes}")
     return errs
 
 
@@ -197,39 +245,27 @@ def main():
     ap.add_argument("-n", type=int, default=200, help="so chuong trinh ngau nhien")
     ap.add_argument("--seed", type=int, default=1, help="seed dau tien")
     args = ap.parse_args()
+    if args.n < 1:
+        ap.error("-n phai lon hon 0")
 
-    root = Path(__file__).resolve().parents[1]
-    sim = root / "sim"
-    sim.mkdir(exist_ok=True)
-    vvp = sim / "rand_compare.vvp"
-    rtl = sorted((root / "rtl").glob("*.v"))
-    subprocess.run(["iverilog", "-g2012", "-o", str(vvp), "-s", "rand_compare",
-                    *map(str, rtl), str(root / "tb" / "rand_compare.v")], cwd=root, check=True)
-
-    failed = 0
     totals = {name: [0, 0] for name in NAMES}
-    for seed in range(args.seed, args.seed + args.n):
-        rng = random.Random(seed)
-        prog = random_program(rng)
-        ref = reference(prog)
-        (sim / "rand.hex").write_text("\n".join(f"{w:08x}" for w in prog) + "\n")
-        subprocess.run(["vvp", "-n", str(vvp)], cwd=root, check=True, capture_output=True)
-        cfgs = parse_output(sim / "rand_out.txt")
-        errs = check(seed, ref, cfgs)
-        for i, name in enumerate(NAMES):
-            totals[name][0] += cfgs[i]["branches"] - cfgs[i]["flushes"]
-            totals[name][1] += cfgs[i]["branches"]
-        if errs:
-            failed += 1
-            print(f"FAIL seed {seed} (chuong trinh luu o sim/rand.hex):")
-            for e in errs[:10]:
-                print("   ", e)
-            break                            # giữ nguyên rand.hex của ca lỗi để xem sóng
+    with comparison_run("random") as run_dir:
+        for seed in range(args.seed, args.seed + args.n):
+            prog = random_program(random.Random(seed))
+            ref = reference(prog)
+            cfgs = simulate(run_dir, prog)
+            errs = check(seed, ref, cfgs)
+            if errs:
+                print(f"FAIL seed {seed}", file=sys.stderr)
+                for error in errs[:10]:
+                    print("   ", error, file=sys.stderr)
+                sys.exit(1)
+            for i, name in enumerate(NAMES):
+                totals[name][0] += cfgs[i]["branches"] - cfgs[i]["flushes"]
+                totals[name][1] += cfgs[i]["branches"]
     print("Ty le doan dung tren tat ca chuong trinh:")
     for name, (ok, total) in totals.items():
         print(f"  {name:12s} {ok}/{total} = {100.0 * ok / max(total, 1):.1f} %")
-    if failed:
-        sys.exit(1)
     print(f"ALL PASS: {args.n} chuong trinh ngau nhien, {len(NAMES)} cau hinh khop mo hinh tham chieu")
 
 
